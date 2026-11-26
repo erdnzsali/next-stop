@@ -1,22 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react"
-import { CITY_ANCHORS, LABEL_CITIES, SEED, STATIONS } from "./data.ts"
+import { CITY_ANCHORS, LABEL_CITIES, STATIONS } from "./data.ts"
 import type { Route } from "./hash.ts"
 import {
   RULES,
   UNLOCK_HOURS,
   activeUnlocks,
+  countFresh,
+  feedForStation,
   filterStations,
   formatClock,
-  freshReportCount,
   isUnlocked,
   kindById,
   layoutDots,
-  presentReport,
   relativeTime,
   scoreReport,
   sortStations,
-  stationReports,
-  summarizeStation,
+  summarizeFeed,
 } from "./logic.ts"
 import { useRoute } from "./route.ts"
 import { useStore } from "./store.tsx"
@@ -57,7 +56,7 @@ function pageTitle(route: Route): string {
 
 export function App() {
   const route = useRoute()
-  const { toast, clearError } = useStore()
+  const { toast, clearError, ready, bootError } = useStore()
   const key = routeKey(route)
 
   useEffect(() => {
@@ -67,6 +66,16 @@ export function App() {
   useEffect(() => {
     clearError()
   }, [key, clearError])
+
+  if (bootError || !ready) {
+    return (
+      <main id="main" className="sheet wrap">
+        <p className="eyebrow">Trains in Germany</p>
+        <h1>Next Stop</h1>
+        <p role="alert">{bootError || "Opening the board…"}</p>
+      </main>
+    )
+  }
 
   return (
     <>
@@ -79,8 +88,8 @@ export function App() {
         {route.name === "wallet" ? <WalletPage /> : null}
       </main>
       <footer className="wrap colophon">
-        Sample notes are fiction, not live departures. Points, posts, and open stations stay in this browser.
-        This board lists trains only.
+        Sample notes are fiction, not live departures. Reports you post are shared.
+        Points and open stations stay with this browser. This board lists trains only.
       </footer>
       <div id="toast" role="status" hidden={!toast}>{toast}</div>
     </>
@@ -115,7 +124,7 @@ function Header({ route }: { route: Route }) {
 }
 
 function HomePage() {
-  const { state, now } = useStore()
+  const { state, feed, now } = useStore()
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<StationFilter>("all")
   const shown = sortStations(filterStations(STATIONS, {
@@ -154,7 +163,7 @@ function HomePage() {
         </li>
       </ol>
       <p className="stats">
-        {freshReportCount(SEED, state, now)} reports in the last 90 minutes · {openCount} open on this browser
+        {countFresh(feed, now)} reports in the last 90 minutes · {openCount} open on this browser
       </p>
       <div className="home-grid">
         <div className="board-wrap">
@@ -224,7 +233,7 @@ function HomePage() {
                 : "No stations match that search."}
             </p>
           ) : shown.map((station) => {
-            const summary = summarizeStation(station.id, SEED, state, now)
+            const summary = summarizeFeed(station.id, feed, state, now)
             return (
               <a key={station.id} className="station-row" href={`#/station/${station.id}`} data-station={station.id}>
                 <span className="row-main">
@@ -266,13 +275,13 @@ function UnknownStation() {
 
 function StationBoard({ stationId }: { stationId: string }) {
   const station = STATIONS.find((item) => item.id === stationId)
-  const { state, now, error, openStation, respond } = useStore()
+  const { state, feed, now, error, openStation, respond } = useStore()
   const [confirming, setConfirming] = useState(false)
   if (!station) return <UnknownStation />
 
-  const summary = summarizeStation(station.id, SEED, state, now)
+  const summary = summarizeFeed(station.id, feed, state, now)
   const open = summary.open
-  const cards = stationReports(station.id, SEED, state, now).map((report) => presentReport(report, open))
+  const cards = feedForStation(station.id, feed)
   const until = state.unlocks[station.id]
   const canAfford = state.points >= RULES.unlockCost
 
@@ -293,8 +302,8 @@ function StationBoard({ stationId }: { stationId: string }) {
       {!open && summary.others > 0 ? (
         <div className="unlock-bar">
           <p>
-            {summary.others} sample {summary.others === 1 ? "report" : "reports"} on this board.
-            They are not live departures. You have {state.points} {state.points === 1 ? "point" : "points"}.
+            {summary.others} {summary.others === 1 ? "report" : "reports"} on this board.
+            Sample notes are not live departures. You have {state.points} {state.points === 1 ? "point" : "points"}.
           </p>
           {confirming ? (
             <div className="actions">
@@ -302,7 +311,9 @@ function StationBoard({ stationId }: { stationId: string }) {
                 type="button"
                 data-action="spend"
                 onClick={() => {
-                  if (openStation(station.id)) setConfirming(false)
+                  void openStation(station.id).then((ok) => {
+                    if (ok) setConfirming(false)
+                  })
                 }}
               >
                 Spend {RULES.unlockCost} points
@@ -335,7 +346,7 @@ function StationBoard({ stationId }: { stationId: string }) {
             card={card}
             now={now}
             reaction={state.actions[card.id]}
-            onReact={(reaction) => respond(station.id, card.id, reaction)}
+            onReact={(reaction) => { void respond(card.id, reaction) }}
           />
         ))}
       </div>
@@ -406,11 +417,11 @@ function PostPage({ stationId }: { stationId: string }) {
   const selected = known ? stationId : "berlin-hbf"
   const [preview, setPreview] = useState(RULES.basePoints)
 
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
     const nextStation = String(data.get("station") ?? "")
-    const ok = postReport({
+    const ok = await postReport({
       name: String(data.get("name") ?? ""),
       stationId: nextStation,
       kind: String(data.get("kind") ?? ""),
@@ -438,6 +449,7 @@ function PostPage({ stationId }: { stationId: string }) {
       <p className="lede">
         Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
         Naming the line, and a delay or a gleis, raises it from {RULES.basePoints} to {RULES.maxPoints} points.
+        The note stays hidden until that station is open.
       </p>
       <form id="composer" className="form-grid two" onSubmit={onSubmit} onInput={onInput}>
         <label className="span-2">
@@ -493,10 +505,10 @@ function WalletPage() {
     .map((item) => ({ ...item, station: STATIONS.find((station) => station.id === item.stationId) }))
     .filter((item) => item.station)
 
-  function onSubmit(event: FormEvent<HTMLFormElement>) {
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     const data = new FormData(event.currentTarget)
-    saveName(String(data.get("name") ?? ""))
+    await saveName(String(data.get("name") ?? ""))
   }
 
   return (
@@ -505,7 +517,8 @@ function WalletPage() {
       <h1>Your points</h1>
       <p className="balance-hero" data-points={state.points}>{state.points}</p>
       <p className="lede">
-        Points live in this browser. Opening a station costs {RULES.unlockCost} and lasts {UNLOCK_HOURS} hours.
+        Points stay with this browser. Reports you post are shared.
+        Opening a station costs {RULES.unlockCost} and lasts {UNLOCK_HOURS} hours.
         Confirming someone else's report earns 2. Marking one resolved earns 1.
       </p>
       <form className="name-form" onSubmit={onSubmit}>
@@ -547,8 +560,12 @@ function WalletPage() {
       <h2>This browser</h2>
       {confirming ? (
         <div className="actions">
-          <button type="button" data-action="do-reset" onClick={() => { reset(); setConfirming(false) }}>
-            Erase points and posts
+          <button type="button" data-action="do-reset" onClick={() => {
+            void reset().then((ok) => {
+              if (ok) setConfirming(false)
+            })
+          }}>
+            Erase your points and posts
           </button>
           <button type="button" className="secondary" data-action="cancel-reset" onClick={() => setConfirming(false)}>
             Cancel

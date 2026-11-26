@@ -243,6 +243,38 @@ export function summarizeStation(
   }
 }
 
+export function feedForStation(stationId: string, feed: readonly PresentedReport[]): PresentedReport[] {
+  return feed
+    .filter((report) => report.stationId === stationId)
+    .slice()
+    .sort((a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id))
+}
+
+export function summarizeFeed(
+  stationId: string,
+  feed: readonly PresentedReport[],
+  state: AppState,
+  now: number,
+): { total: number; others: number; own: number; newestAt: number | null; open: boolean } {
+  const reports = feedForStation(stationId, feed)
+  const others = reports.filter((report) => !report.own).length
+  return {
+    total: reports.length,
+    others,
+    own: reports.length - others,
+    newestAt: reports[0]?.createdAt ?? null,
+    open: isUnlocked(state, stationId, now),
+  }
+}
+
+export function countFresh(
+  feed: readonly { createdAt: number }[],
+  now: number,
+  windowMs = 90 * 60 * 1000,
+): number {
+  return feed.filter((report) => now - report.createdAt <= windowMs && report.createdAt <= now).length
+}
+
 export function presentReport(report: Report, reveal: boolean): PresentedReport {
   if (reveal || report.own) return { ...report, locked: false }
   return {

@@ -122,7 +122,7 @@ async function evaluate(expression) {
 
 async function waitFor(expression, label = expression) {
   const start = Date.now()
-  while (Date.now() - start < 8000) {
+  while (Date.now() - start < 15000) {
     if (await evaluate(`Boolean(${expression})`)) return
     await new Promise((resolveWait) => setTimeout(resolveWait, 40))
   }
@@ -366,6 +366,13 @@ async function main() {
   await evaluate("location.hash = '#/'")
   await waitFor("document.querySelector('#search')", "mobile home")
   await shot("mobile")
+
+  await evaluate("location.hash = '#/wallet'")
+  await waitFor("document.querySelector('[data-action=\"ask-reset\"]')", "cleanup reset")
+  await click('[data-action="ask-reset"]')
+  await waitFor("document.querySelector('[data-action=\"do-reset\"]')", "cleanup confirm")
+  await click('[data-action="do-reset"]')
+  await waitFor("document.querySelector('#balance')?.dataset.points === '0'", "cleaned balance")
 
   const serious = cdp.errors.filter((error) => !/favicon/i.test(error))
   if (serious.length) throw new Error(`Page errors:\n${serious.join("\n")}`)

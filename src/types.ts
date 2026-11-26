@@ -1,0 +1,98 @@
+export const KINDS = [
+  { id: "delay", label: "Delay" },
+  { id: "cancelled", label: "Cancelled" },
+  { id: "platform", label: "Platform change" },
+  { id: "crowded", label: "Crowded" },
+  { id: "disruption", label: "Disruption" },
+  { id: "replacement", label: "Rail replacement" },
+  { id: "access", label: "Step-free access" },
+  { id: "on-time", label: "On time" },
+  { id: "quiet", label: "Quiet" },
+] as const
+
+export type KindId = (typeof KINDS)[number]["id"]
+export type Reaction = "confirm" | "resolve"
+export type StationFilter = "all" | "open"
+
+export type Station = {
+  id: string
+  name: string
+  city: string
+  modes: string[]
+  code: string
+}
+
+export type SeedReport = {
+  id: string
+  stationId: string
+  author: string
+  kind: KindId
+  minutesAgo: number
+  text: string
+  line?: string
+  delayMin?: number | null
+  platform?: string
+}
+
+export type Report = {
+  id: string
+  stationId: string
+  author: string
+  kind: KindId
+  line: string
+  delayMin: number | null
+  platform: string
+  text: string
+  createdAt: number
+  own: boolean
+  sample: boolean
+}
+
+export type PresentedReport = {
+  id: string
+  stationId: string
+  author: string
+  createdAt: number
+  own: boolean
+  sample: boolean
+  locked: boolean
+  kind: KindId | null
+  line: string
+  delayMin: number | null
+  platform: string
+  text: string
+}
+
+export type LedgerEntry = {
+  id: string
+  at: number
+  delta: number
+  reason: string
+  detail: string
+}
+
+export type AppState = {
+  version: 1
+  name: string
+  points: number
+  ledger: LedgerEntry[]
+  unlocks: Record<string, number>
+  posts: Report[]
+  actions: Record<string, Reaction>
+  lastPostAt: number
+}
+
+export type ReportInput = {
+  id?: string
+  name?: string
+  stationId?: string
+  kind?: string
+  line?: string
+  delayMin?: string | number | null
+  platform?: string
+  note?: string
+}
+
+export type Failure = { ok: false; error: string; state: AppState }
+export type Success<T> = { ok: true; state: AppState } & T
+export type Result<T> = Success<T> | Failure

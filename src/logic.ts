@@ -14,11 +14,12 @@ import {
   type StationFilter,
 } from "./types.ts"
 
-export const UNLOCK_HOURS = 6
+export const UNLOCK_MINUTES = 30
+export const STARTING_POINTS = 30
 
 export const RULES = {
   unlockCost: 8,
-  unlockMs: UNLOCK_HOURS * 60 * 60 * 1000,
+  unlockMs: UNLOCK_MINUTES * 60 * 1000,
   cooldownMs: 15 * 1000,
   minNote: 12,
   maxNote: 280,
@@ -39,6 +40,8 @@ export function emptyState(): AppState {
   return {
     version: 1,
     name: "",
+    email: "",
+    role: "user",
     points: 0,
     ledger: [],
     unlocks: {},
@@ -46,6 +49,17 @@ export function emptyState(): AppState {
     actions: {},
     lastPostAt: 0,
   }
+}
+
+export function cleanUsername(value: unknown): string {
+  return String(value ?? "").trim().toLowerCase()
+}
+
+export function usernameError(value: string): string | null {
+  if (!/^[a-z0-9_]{3,20}$/.test(value)) {
+    return "Use 3 to 20 letters, numbers, or underscores."
+  }
+  return null
 }
 
 export function cleanName(name: unknown): string {
@@ -193,7 +207,7 @@ export function unlockStation(
     at: now,
     delta: -RULES.unlockCost,
     reason: `Opened ${station.name}`,
-    detail: `${UNLOCK_HOURS} hours of reports`,
+    detail: `${UNLOCK_MINUTES} minutes of reports`,
   })
   return { ok: true, state: next, until }
 }
@@ -351,58 +365,68 @@ export function freshReportCount(
   ).length
 }
 
+export const FEATURED_LIMIT = 36
+export const LIST_LIMIT = 48
+
 export function sortStations(stations: readonly Station[]): Station[] {
   return [...stations].sort(
     (a, b) => a.city.localeCompare(b.city, "de") || a.name.localeCompare(b.name, "de"),
   )
 }
 
+function fold(value: string): string {
+  return value
+    .toLowerCase()
+    .replaceAll("ä", "a")
+    .replaceAll("ö", "o")
+    .replaceAll("ü", "u")
+    .replaceAll("ß", "ss")
+}
+
 export function filterStations(
   stations: readonly Station[],
   options: { query?: string; filter?: StationFilter; isOpen?: (id: string) => boolean } = {},
 ): Station[] {
-  const needle = String(options.query ?? "").trim().toLowerCase()
+  const needle = fold(String(options.query ?? "").trim())
   const filter = options.filter ?? "all"
   const isOpen = options.isOpen ?? (() => false)
   return stations.filter((station) => {
     if (filter === "open" && !isOpen(station.id)) return false
     if (!needle) return true
-    const hay = `${station.name} ${station.city} ${station.modes.join(" ")}`.toLowerCase()
+    const hay = fold(`${station.name} ${station.city} ${station.code}`)
     return hay.includes(needle)
   })
 }
 
-function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value))
+function byWeight(stations: readonly Station[]): Station[] {
+  return [...stations].sort(
+    (a, b) => b.weight - a.weight || a.name.localeCompare(b.name, "de"),
+  )
 }
 
-export type PlacedStation = Station & { x: number; y: number }
-
-export function layoutDots(
+export function listStations(
   stations: readonly Station[],
-  anchors: Record<string, { x: number; y: number }>,
-): PlacedStation[] {
-  const groups = new Map<string, Station[]>()
-  for (const station of stations) {
-    const group = groups.get(station.city) ?? []
-    group.push(station)
-    groups.set(station.city, group)
+  options: {
+    query?: string
+    filter?: StationFilter
+    isOpen?: (id: string) => boolean
+    pinned?: readonly string[]
+  } = {},
+): Station[] {
+  const query = String(options.query ?? "").trim()
+  const matched = filterStations(stations, options)
+  if (query || options.filter === "open") return byWeight(matched).slice(0, 40)
+  const picked = byWeight(stations).slice(0, FEATURED_LIMIT)
+  const seen = new Set(picked.map((station) => station.id))
+  const byId = new Map(stations.map((station) => [station.id, station]))
+  for (const id of options.pinned ?? []) {
+    if (picked.length >= LIST_LIMIT) break
+    const station = byId.get(id)
+    if (!station || seen.has(id)) continue
+    picked.push(station)
+    seen.add(id)
   }
-  const placed: PlacedStation[] = []
-  for (const [city, group] of groups) {
-    const anchor = anchors[city]
-    if (!anchor) throw new Error(`Missing map anchor for ${city}`)
-    const radius = group.length === 1 ? 0 : 2.4 + group.length * 0.45
-    group.forEach((station, index) => {
-      const angle = (index * 2 * Math.PI) / group.length
-      placed.push({
-        ...station,
-        x: clamp(anchor.x + Math.cos(angle) * radius, 4, 96),
-        y: clamp(anchor.y + Math.sin(angle) * radius, 4, 96),
-      })
-    })
-  }
-  return placed
+  return sortStations(picked)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -457,6 +481,8 @@ export function loadState(raw: string | null): AppState {
     return {
       version: 1,
       name: typeof parsed.name === "string" ? cleanName(parsed.name).slice(0, RULES.maxName) : "",
+      email: typeof parsed.email === "string" ? parsed.email : "",
+      role: parsed.role === "admin" ? "admin" : "user",
       points: typeof parsed.points === "number" && Number.isFinite(parsed.points)
         ? Math.max(0, Math.trunc(parsed.points))
         : 0,

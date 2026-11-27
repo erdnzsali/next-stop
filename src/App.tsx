@@ -1,25 +1,25 @@
-import { useEffect, useState, type FormEvent } from "react"
-import { CITY_ANCHORS, LABEL_CITIES, STATIONS } from "./data.ts"
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { BERLIN_HBF, SEEDED_STATION_IDS, STATIONS } from "./data.ts"
 import type { Route } from "./hash.ts"
 import {
   RULES,
-  UNLOCK_HOURS,
+  STARTING_POINTS,
+  UNLOCK_MINUTES,
   activeUnlocks,
   countFresh,
   feedForStation,
   filterStations,
   formatClock,
-  isUnlocked,
   kindById,
-  layoutDots,
+  listStations,
   relativeTime,
   scoreReport,
-  sortStations,
   summarizeFeed,
 } from "./logic.ts"
+import { StationMap } from "./map.tsx"
 import { useRoute } from "./route.ts"
 import { useStore } from "./store.tsx"
-import { KINDS, type PresentedReport, type Reaction, type StationFilter } from "./types.ts"
+import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
 
 function initials(name: string): string {
   const letters = name
@@ -50,13 +50,14 @@ function pageTitle(route: Route): string {
     return station ? `${station.name} · Next Stop` : "Unknown station · Next Stop"
   }
   if (route.name === "post") return "Post a report · Next Stop"
-  if (route.name === "wallet") return "Your points · Next Stop"
+  if (route.name === "wallet") return "Your account · Next Stop"
+  if (route.name === "admin") return "Accounts · Next Stop"
   return "Next Stop"
 }
 
 export function App() {
   const route = useRoute()
-  const { toast, clearError, ready, bootError } = useStore()
+  const { toast, clearError, ready, phase, bootError, state } = useStore()
   const key = routeKey(route)
 
   useEffect(() => {
@@ -67,15 +68,27 @@ export function App() {
     clearError()
   }, [key, clearError])
 
-  if (bootError || !ready) {
+  if (bootError) {
     return (
       <main id="main" className="sheet wrap">
         <p className="eyebrow">Trains in Germany</p>
         <h1>Next Stop</h1>
-        <p role="alert">{bootError || "Opening the board…"}</p>
+        <p role="alert">{bootError}</p>
       </main>
     )
   }
+
+  if (!ready) {
+    return phase === "auth" ? <AuthScreen /> : (
+      <main id="main" className="sheet wrap">
+        <p className="eyebrow">Trains in Germany</p>
+        <h1>Next Stop</h1>
+        <p>Opening the board…</p>
+      </main>
+    )
+  }
+
+  if (!state.name) return <UsernameScreen />
 
   return (
     <>
@@ -86,10 +99,11 @@ export function App() {
         {route.name === "station" ? <StationPage id={route.id} /> : null}
         {route.name === "post" ? <PostPage key={route.stationId || "none"} stationId={route.stationId} /> : null}
         {route.name === "wallet" ? <WalletPage /> : null}
+        {route.name === "admin" ? <AdminPage /> : null}
       </main>
       <footer className="wrap colophon">
         Sample notes are fiction, not live departures. Reports you post are shared.
-        Points and open stations stay with this browser. This board lists trains only.
+        Points and open stations stay with your account. This board lists trains only.
       </footer>
       <div id="toast" role="status" hidden={!toast}>{toast}</div>
     </>
@@ -97,7 +111,7 @@ export function App() {
 }
 
 function Header({ route }: { route: Route }) {
-  const { state } = useStore()
+  const { state, signOut } = useStore()
   const board = route.name === "home" || route.name === "station"
   return (
     <header className="canopy">
@@ -113,7 +127,17 @@ function Header({ route }: { route: Route }) {
           <a href="#/" aria-current={board ? "page" : undefined}>Board</a>
           <a href="#/post" aria-current={route.name === "post" ? "page" : undefined}>Post</a>
           <a href="#/wallet" aria-current={route.name === "wallet" ? "page" : undefined}>Wallet</a>
+          {state.role === "admin" ? (
+            <a href="#/admin" aria-current={route.name === "admin" ? "page" : undefined}>Admin</a>
+          ) : null}
         </nav>
+        <div className="who">
+          <span>{state.name}</span>
+          <small>{state.role === "admin" ? "Admin" : "User"}</small>
+          <button type="button" className="ghost" data-action="sign-out" onClick={() => void signOut()}>
+            Sign out
+          </button>
+        </div>
         <a className="ticket" id="balance" href="#/wallet" data-points={state.points}>
           <span>Points</span>
           <strong>{state.points}</strong>
@@ -123,17 +147,120 @@ function Header({ route }: { route: Route }) {
   )
 }
 
+function AuthScreen() {
+  const { error, signIn, signUp } = useStore()
+  const [mode, setMode] = useState<"in" | "up">("up")
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const email = String(data.get("email") ?? "")
+    const password = String(data.get("password") ?? "")
+    if (mode === "up") {
+      await signUp(email, password, String(data.get("username") ?? ""))
+      return
+    }
+    await signIn(email, password)
+  }
+
+  return (
+    <main id="main" className="sheet wrap auth-card">
+      <p className="eyebrow">Trains in Germany</p>
+      <h1>{mode === "up" ? "Create an account" : "Sign in"}</h1>
+      <p className="lede">
+        {mode === "up"
+          ? `A new account starts with ${STARTING_POINTS} points. The first account is the admin.`
+          : "Use the email and password for your account."}
+      </p>
+      <form id="auth-form" className="form-grid" onSubmit={onSubmit}>
+        <label>
+          Email
+          <input id="email" name="email" type="email" autoComplete="email" required />
+        </label>
+        <label>
+          Password
+          <input id="password" name="password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} required />
+        </label>
+        {mode === "up" ? (
+          <label>
+            Username
+            <input id="username" name="username" autoComplete="username" maxLength={20} required />
+          </label>
+        ) : null}
+        {error ? <p id="form-error" role="alert">{error}</p> : null}
+        <button type="submit">{mode === "up" ? "Create account" : "Sign in"}</button>
+      </form>
+      {mode === "up" ? (
+        <button type="button" className="secondary" data-action="show-sign-in" onClick={() => setMode("in")}>
+          I already have an account
+        </button>
+      ) : (
+        <button type="button" className="secondary" data-action="show-sign-up" onClick={() => setMode("up")}>
+          Create an account
+        </button>
+      )}
+    </main>
+  )
+}
+
+function UsernameScreen() {
+  const { error, saveName, signOut } = useStore()
+
+  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    await saveName(String(data.get("username") ?? ""))
+  }
+
+  return (
+    <main id="main" className="sheet wrap auth-card">
+      <p className="eyebrow">Trains in Germany</p>
+      <h1>Choose a username</h1>
+      <p className="lede">This name appears on the reports you post. Use 3 to 20 letters, numbers, or underscores.</p>
+      <form id="username-form" className="form-grid" onSubmit={onSubmit}>
+        <label>
+          Username
+          <input id="username" name="username" autoComplete="username" maxLength={20} required />
+        </label>
+        {error ? <p role="alert">{error}</p> : null}
+        <button type="submit">Save username</button>
+      </form>
+      <button type="button" className="secondary" data-action="sign-out" onClick={() => void signOut()}>
+        Sign out
+      </button>
+    </main>
+  )
+}
+
 function HomePage() {
   const { state, feed, now } = useStore()
   const [query, setQuery] = useState("")
   const [filter, setFilter] = useState<StationFilter>("all")
-  const shown = sortStations(filterStations(STATIONS, {
-    query,
-    filter,
-    isOpen: (id) => isUnlocked(state, id, now),
-  }))
-  const visible = new Set(shown.map((station) => station.id))
-  const dots = layoutDots(STATIONS, CITY_ANCHORS)
+  const openKey = Object.entries(state.unlocks)
+    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > now)
+    .map(([id]) => id)
+    .sort()
+    .join(",")
+  const narrowed = query.trim().length > 0 || filter === "open"
+  const listed = useMemo(
+    () => listStations(STATIONS, {
+      query,
+      filter,
+      isOpen: (id) => openKey.split(",").includes(id),
+      pinned: SEEDED_STATION_IDS,
+    }),
+    [query, filter, openKey],
+  )
+  const mapped = useMemo(
+    () => (narrowed
+      ? filterStations(STATIONS, {
+          query,
+          filter,
+          isOpen: (id) => openKey.split(",").includes(id),
+        })
+      : STATIONS),
+    [narrowed, query, filter, openKey],
+  )
   const openCount = activeUnlocks(state, now).length
 
   return (
@@ -144,14 +271,14 @@ function HomePage() {
           <h1>See what changed at the station.</h1>
           <p className="lede">
             People on the train post delays, platforms, and crowds. A report earns points.
-            Points open that station's recent notes for {UNLOCK_HOURS} hours.
+            Points open that station's recent notes for {UNLOCK_MINUTES} minutes.
           </p>
         </div>
       </div>
       <ol className="steps">
         <li>
           <b>Open a station</b>
-          <span>Spend {RULES.unlockCost} points to read its reports for {UNLOCK_HOURS} hours.</span>
+          <span>Spend {RULES.unlockCost} points to read its reports for {UNLOCK_MINUTES} minutes.</span>
         </li>
         <li>
           <b>Post what you saw</b>
@@ -167,44 +294,11 @@ function HomePage() {
       </p>
       <div className="home-grid">
         <div className="board-wrap">
-          <div className="board">
-            <p className="watermark" aria-hidden="true">Deutschland</p>
-            {LABEL_CITIES.map((city) => {
-              const anchor = CITY_ANCHORS[city]
-              if (!anchor) return null
-              return (
-                <span
-                  key={city}
-                  className="city-label"
-                  style={{ left: `${anchor.x}%`, top: `${anchor.y}%` }}
-                >
-                  {city}
-                </span>
-              )
-            })}
-            {dots.map((dot) => {
-              const open = isUnlocked(state, dot.id, now)
-              const dim = !visible.has(dot.id)
-              return (
-                <button
-                  key={dot.id}
-                  type="button"
-                  className={`dot${open ? " open" : ""}${dim ? " dim" : ""}`}
-                  style={{ left: `${dot.x}%`, top: `${dot.y}%` }}
-                  data-goto={dot.id}
-                  aria-label={`${dot.name}, ${dot.city}`}
-                  onClick={() => {
-                    location.hash = `#/station/${dot.id}`
-                  }}
-                />
-              )
-            })}
-            <div className="legend">
-              <span><span className="swatch train" /> Train</span>
-              <span><span className="swatch open" /> Open</span>
-            </div>
-          </div>
-          <p className="fine">A schematic of the network, not a map to scale.</p>
+          <StationMap stations={mapped} openKey={openKey} fit={narrowed} />
+          <p className="fine">
+            {STATIONS.length.toLocaleString("en-GB")} stations from Deutsche Bahn open data.
+            The green ring is a station you have open.
+          </p>
         </div>
         <div className="list-panel">
           <div className="list-tools">
@@ -213,7 +307,7 @@ function HomePage() {
               <input
                 id="search"
                 type="search"
-                placeholder="Search a station or city"
+                placeholder="Search a station, city, or code"
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
@@ -226,22 +320,27 @@ function HomePage() {
               </button>
             </div>
           </div>
-          {shown.length === 0 ? (
+          <p className="list-hint">
+            {narrowed
+              ? `${mapped.length.toLocaleString("en-GB")} on the map`
+              : `${STATIONS.length.toLocaleString("en-GB")} stations on the map. Search to find any stop.`}
+          </p>
+          {listed.length === 0 ? (
             <p className="empty">
               {filter === "open" && !query.trim()
                 ? "No stations are open on this browser yet."
                 : "No stations match that search."}
             </p>
-          ) : shown.map((station) => {
+          ) : listed.map((station) => {
             const summary = summarizeFeed(station.id, feed, state, now)
             return (
               <a key={station.id} className="station-row" href={`#/station/${station.id}`} data-station={station.id}>
                 <span className="row-main">
-                  <span className="pip train">{station.code}</span>
+                  <span className="pip train">{station.code || "—"}</span>
                   <span className="name">{station.name}</span>
                 </span>
                 <span className="meta">
-                  {station.city} · {station.modes.join(" ")}
+                  {station.city}
                   {summary.newestAt ? ` · ${relativeTime(summary.newestAt, now)}` : ""}
                 </span>
                 <span className={summary.open ? "status open" : "status"}>
@@ -295,9 +394,6 @@ function StationBoard({ stationId }: { stationId: string }) {
           <p className="meta">{station.city}</p>
         </div>
         <a className="button" href={`#/post?station=${station.id}`}>Post what you saw</a>
-      </div>
-      <div className="actions">
-        {station.modes.map((mode) => <span key={mode} className="pip train">{mode}</span>)}
       </div>
       {!open && summary.others > 0 ? (
         <div className="unlock-bar">
@@ -411,10 +507,59 @@ function FeedCard({
   )
 }
 
+function StationPicker({ defaultId }: { defaultId: string }) {
+  const initial = STATIONS.find((station) => station.id === defaultId)
+  const hidden = useRef<HTMLInputElement>(null)
+  const [text, setText] = useState(initial?.name ?? "")
+  const [open, setOpen] = useState(false)
+  const matches = text.trim()
+    ? filterStations(STATIONS, { query: text })
+        .sort((a, b) => b.weight - a.weight || a.name.localeCompare(b.name, "de"))
+        .slice(0, 8)
+    : []
+
+  function choose(station: Station) {
+    if (hidden.current) hidden.current.value = station.id
+    setText(station.name)
+    setOpen(false)
+  }
+
+  return (
+    <div className="station-picker">
+      <input
+        id="station-query"
+        type="search"
+        value={text}
+        autoComplete="off"
+        placeholder="Berlin Hauptbahnhof"
+        onChange={(event) => {
+          setText(event.currentTarget.value)
+          setOpen(true)
+          if (hidden.current) hidden.current.value = ""
+        }}
+        onFocus={() => setOpen(true)}
+      />
+      <input id="station" name="station" type="hidden" ref={hidden} defaultValue={defaultId} />
+      {open && matches.length > 0 ? (
+        <ul className="suggestions" role="listbox">
+          {matches.map((station) => (
+            <li key={station.id}>
+              <button type="button" onClick={() => choose(station)}>
+                <strong>{station.name}</strong>
+                <small>{station.city}{station.code ? ` · ${station.code}` : ""}</small>
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
 function PostPage({ stationId }: { stationId: string }) {
   const { state, error, postReport } = useStore()
   const known = STATIONS.some((station) => station.id === stationId)
-  const selected = known ? stationId : "berlin-hbf"
+  const selected = known ? stationId : BERLIN_HBF
   const [preview, setPreview] = useState(RULES.basePoints)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -422,7 +567,7 @@ function PostPage({ stationId }: { stationId: string }) {
     const data = new FormData(event.currentTarget)
     const nextStation = String(data.get("station") ?? "")
     const ok = await postReport({
-      name: String(data.get("name") ?? ""),
+      name: state.name,
       stationId: nextStation,
       kind: String(data.get("kind") ?? ""),
       line: String(data.get("line") ?? ""),
@@ -449,20 +594,12 @@ function PostPage({ stationId }: { stationId: string }) {
       <p className="lede">
         Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
         Naming the line, and a delay or a gleis, raises it from {RULES.basePoints} to {RULES.maxPoints} points.
-        The note stays hidden until that station is open.
+        The note stays hidden until that station is open. It is posted as {state.name}.
       </p>
       <form id="composer" className="form-grid two" onSubmit={onSubmit} onInput={onInput}>
-        <label className="span-2">
-          Your name
-          <input id="name" name="name" defaultValue={state.name} maxLength={RULES.maxName} autoComplete="nickname" />
-        </label>
         <label>
           Station
-          <select id="station" name="station" defaultValue={selected}>
-            {sortStations(STATIONS).map((station) => (
-              <option key={station.id} value={station.id}>{station.name}</option>
-            ))}
-          </select>
+          <StationPicker defaultId={selected} />
         </label>
         <label>
           What you saw
@@ -514,19 +651,19 @@ function WalletPage() {
   return (
     <section className="sheet wrap">
       <p className="crumb"><a href="#/">All stations</a></p>
-      <h1>Your points</h1>
+      <h1>Your account</h1>
       <p className="balance-hero" data-points={state.points}>{state.points}</p>
       <p className="lede">
-        Points stay with this browser. Reports you post are shared.
-        Opening a station costs {RULES.unlockCost} and lasts {UNLOCK_HOURS} hours.
+        Signed in as {state.email || state.name}. New accounts start with {STARTING_POINTS} points.
+        Opening a station costs {RULES.unlockCost} and lasts {UNLOCK_MINUTES} minutes.
         Confirming someone else's report earns 2. Marking one resolved earns 1.
       </p>
       <form className="name-form" onSubmit={onSubmit}>
         <label>
-          Name on reports
-          <input id="display-name" name="name" defaultValue={state.name} maxLength={RULES.maxName} autoComplete="nickname" />
+          Username
+          <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" />
         </label>
-        <button type="submit">Save name</button>
+        <button type="submit">Save username</button>
       </form>
       {error ? <p role="alert">{error}</p> : null}
       <h2>Open stations</h2>
@@ -557,7 +694,7 @@ function WalletPage() {
           </li>
         ))}
       </ul>
-      <h2>This browser</h2>
+      <h2>This account</h2>
       {confirming ? (
         <div className="actions">
           <button type="button" data-action="do-reset" onClick={() => {
@@ -573,9 +710,58 @@ function WalletPage() {
         </div>
       ) : (
         <button type="button" className="secondary" data-action="ask-reset" onClick={() => setConfirming(true)}>
-          Reset this browser
+          Reset points and posts
         </button>
       )}
+    </section>
+  )
+}
+
+function AdminPage() {
+  const { state, accounts, error, loadAccounts, setRole } = useStore()
+
+  useEffect(() => {
+    if (state.role === "admin") void loadAccounts()
+  }, [state.role, loadAccounts])
+
+  if (state.role !== "admin") {
+    return (
+      <section className="sheet wrap">
+        <p className="crumb"><a href="#/">All stations</a></p>
+        <h1>Admins only</h1>
+        <p>This page lists accounts. Your role is user.</p>
+      </section>
+    )
+  }
+
+  return (
+    <section className="sheet wrap">
+      <p className="crumb"><a href="#/">All stations</a></p>
+      <h1>Accounts</h1>
+      <p className="lede">Make someone an admin or a regular user. Usernames stay on their reports.</p>
+      {error ? <p role="alert">{error}</p> : null}
+      <ul id="accounts" className="ledger">
+        {accounts.length === 0 ? <li>No accounts yet.</li> : accounts.map((account) => (
+          <li key={account.id}>
+            <span>
+              {account.username || "No username"}
+              <small>
+                {account.email || "No email"}
+                {` · ${account.points} points · ${account.role}`}
+              </small>
+            </span>
+            {account.role === "admin" ? (
+              <button type="button" className="secondary" data-action="set-role" data-role="user" data-user={account.id} onClick={() => void setRole(account.id, "user")}>
+                Make user
+              </button>
+            ) : (
+              <button type="button" data-action="set-role" data-role="admin" data-user={account.id} onClick={() => void setRole(account.id, "admin")}>
+                Make admin
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     </section>
   )
 }

@@ -1,8 +1,8 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { STATIONS } from "./data.ts"
-import { RULES, UNLOCK_HOURS, emptyState, validateReport } from "./logic.ts"
+import { RULES, UNLOCK_MINUTES, cleanUsername, emptyState, usernameError, validateReport } from "./logic.ts"
 import { supabase } from "./supabase.ts"
-import type { AppState, KindId, LedgerEntry, PresentedReport, Reaction, ReportInput } from "./types.ts"
+import type { AccountRow, AppState, KindId, LedgerEntry, PresentedReport, Reaction, ReportInput, Role } from "./types.ts"
 import { KINDS } from "./types.ts"
 
 type Board = {
@@ -10,8 +10,11 @@ type Board = {
   error?: string
   earned?: number
   name?: string
+  email?: string
+  role?: string
   points?: number
   lastPostAt?: number
+  accounts?: unknown[]
   ledger?: LedgerEntry[]
   unlocks?: { stationId?: string; until?: number }[]
   actions?: { reportId?: string; reaction?: string }[]
@@ -30,8 +33,15 @@ type StoreValue = {
   postReport: (input: ReportInput) => Promise<boolean>
   openStation: (stationId: string) => Promise<boolean>
   respond: (reportId: string, reaction: Reaction) => Promise<boolean>
+  phase: "loading" | "auth" | "board"
+  accounts: AccountRow[]
   saveName: (name: string) => Promise<boolean>
   reset: () => Promise<boolean>
+  signIn: (email: string, password: string) => Promise<boolean>
+  signUp: (email: string, password: string, username: string) => Promise<boolean>
+  signOut: () => Promise<void>
+  loadAccounts: () => Promise<void>
+  setRole: (userId: string, role: Role) => Promise<boolean>
   clearError: () => void
 }
 
@@ -42,8 +52,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function explain(message: string): string {
-  if (/anonymous/i.test(message)) {
-    return "Turn on anonymous sign-ins in Supabase: Authentication, then Providers, then Anonymous."
+  if (/email not confirmed|confirm your email/i.test(message)) {
+    return "Turn off Confirm email in Supabase: Authentication, then Providers, then Email. Then sign in."
+  }
+  if (/already registered|already been registered/i.test(message)) {
+    return "That email already has an account. Sign in instead."
   }
   if (/my_board|schema cache|could not find the function|PGRST202/i.test(message)) {
     return "Run supabase/schema.sql in the Supabase SQL editor, then refresh."
@@ -93,6 +106,8 @@ function applyBoard(board: Board): { state: AppState; feed: PresentedReport[] } 
     state: {
       version: 1,
       name: typeof board.name === "string" ? board.name : "",
+      email: typeof board.email === "string" ? board.email : "",
+      role: board.role === "admin" ? "admin" : "user",
       points: typeof board.points === "number" ? Math.max(0, Math.trunc(board.points)) : 0,
       ledger,
       unlocks,
@@ -107,14 +122,33 @@ function applyBoard(board: Board): { state: AppState; feed: PresentedReport[] } 
   }
 }
 
-async function ensureSession() {
+function parseAccounts(value: unknown): AccountRow[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((item) => {
+    if (!item || typeof item !== "object") return []
+    const row = item as Record<string, unknown>
+    if (typeof row.id !== "string") return []
+    const role: Role = row.role === "admin" ? "admin" : "user"
+    return [{
+      id: row.id,
+      username: typeof row.username === "string" ? row.username : "",
+      email: typeof row.email === "string" ? row.email : "",
+      role,
+      points: typeof row.points === "number" ? row.points : 0,
+    }]
+  })
+}
+
+async function sessionUser() {
   if (!supabase) throw new Error("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
   const existing = await supabase.auth.getSession()
   if (existing.error) throw existing.error
-  if (existing.data.session) return
-  const created = await supabase.auth.signInAnonymously()
-  if (created.error) throw created.error
-  if (!created.data.session) throw new Error("Sign in failed. Refresh and try again.")
+  const user = existing.data.session?.user
+  if (user?.is_anonymous) {
+    await supabase.auth.signOut()
+    return null
+  }
+  return user ?? null
 }
 
 async function callBoard(fn: string, args?: Record<string, string>): Promise<Board> {
@@ -132,6 +166,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [toast, setToast] = useState("")
   const [error, setError] = useState("")
   const [ready, setReady] = useState(false)
+  const [phase, setPhase] = useState<"loading" | "auth" | "board">("loading")
+  const [accounts, setAccounts] = useState<AccountRow[]>([])
   const [bootError, setBootError] = useState("")
   const ticket = useRef(0)
   const busy = useRef(0)
@@ -147,11 +183,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (quiet && busy.current > 0) return
     const id = ++ticket.current
     try {
-      await ensureSession()
+      const user = await sessionUser()
+      if (!user) {
+        if (id !== ticket.current) return
+        setPhase("auth")
+        setReady(false)
+        setBootError("")
+        return
+      }
       const board = await callBoard("my_board")
       if (id !== ticket.current || busy.current > 0) return
       if (board.ok === false) throw new Error(board.error || "The board could not be opened.")
       acceptBoard(board)
+      setPhase("board")
       setReady(true)
       setBootError("")
     } catch (caught) {
@@ -185,7 +229,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   async function mutate(fn: string, args: Record<string, string> | undefined, success: (board: Board) => string): Promise<boolean> {
     busy.current += 1
     try {
-      await ensureSession()
+      const user = await sessionUser()
+      if (!user) {
+        setPhase("auth")
+        setReady(false)
+        setError("Sign in again.")
+        return false
+      }
       const result = await callBoard(fn, args)
       const board = result.board ?? result
       if (result.ok === false || board.ok === false) {
@@ -223,7 +273,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   function openStation(stationId: string): Promise<boolean> {
-    return mutate("unlock_station", { p_station_id: stationId }, () => `Opened for ${UNLOCK_HOURS} hours.`)
+    return mutate("unlock_station", { p_station_id: stationId }, () => `Opened for ${UNLOCK_MINUTES} minutes.`)
   }
 
   function respond(reportId: string, reaction: Reaction): Promise<boolean> {
@@ -234,11 +284,118 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   }
 
   function saveName(name: string): Promise<boolean> {
-    return mutate("save_name", { p_author_name: name }, () => "Name saved.")
+    const handle = cleanUsername(name)
+    const problem = usernameError(handle)
+    if (problem) {
+      setError(problem)
+      return Promise.resolve(false)
+    }
+    return mutate("save_name", { p_author_name: handle }, () => "Username saved.")
   }
 
   function reset(): Promise<boolean> {
-    return mutate("reset_account", undefined, () => "Your points and posts are erased.")
+    return mutate("reset_account", undefined, () => "Points are back to 30. Your username stays.")
+  }
+
+  async function signIn(email: string, password: string): Promise<boolean> {
+    if (!supabase) {
+      setError("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+      return false
+    }
+    const { error: authError } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    })
+    if (authError) {
+      setError(explain(authError.message))
+      return false
+    }
+    setError("")
+    await refresh(false)
+    return true
+  }
+
+  async function signUp(email: string, password: string, username: string): Promise<boolean> {
+    if (!supabase) {
+      setError("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+      return false
+    }
+    const handle = cleanUsername(username)
+    const problem = usernameError(handle)
+    if (problem) {
+      setError(problem)
+      return false
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setError("Enter a valid email.")
+      return false
+    }
+    if (password.length < 6) {
+      setError("Use a password of at least 6 characters.")
+      return false
+    }
+    const created = await supabase.auth.signUp({
+      email: email.trim(),
+      password,
+      options: { data: { username: handle } },
+    })
+    if (created.error) {
+      setError(explain(created.error.message))
+      return false
+    }
+    if (!created.data.session) {
+      const signed = await supabase.auth.signInWithPassword({ email: email.trim(), password })
+      if (signed.error) {
+        setError(explain(signed.error.message))
+        return false
+      }
+    }
+    setError("")
+    await refresh(false)
+    return true
+  }
+
+  async function signOut(): Promise<void> {
+    if (supabase) await supabase.auth.signOut()
+    setState(emptyState())
+    setFeed([])
+    setAccounts([])
+    setReady(false)
+    setPhase("auth")
+    setError("")
+  }
+
+  const loadAccounts = useCallback(async (): Promise<void> => {
+    try {
+      const result = await callBoard("list_accounts")
+      if (result.ok === false) {
+        setError(result.error || "Admins only.")
+        setAccounts([])
+        return
+      }
+      setAccounts(parseAccounts(result.accounts))
+      setError("")
+    } catch (caught) {
+      setError(explain(caught instanceof Error ? caught.message : "The account list failed."))
+    }
+  }, [])
+
+  async function setRole(userId: string, role: Role): Promise<boolean> {
+    try {
+      const result = await callBoard("set_account_role", { p_user_id: userId, p_role: role })
+      if (result.ok === false) {
+        setError(result.error || "That role change failed.")
+        return false
+      }
+      setAccounts(parseAccounts(result.accounts))
+      if (result.board && result.board.ok !== false) acceptBoard(result.board)
+      setError("")
+      setToast(role === "admin" ? "Admin saved." : "User saved.")
+      return true
+    } catch (caught) {
+      setError(explain(caught instanceof Error ? caught.message : "That role change failed."))
+      return false
+    }
   }
 
   const value: StoreValue = {
@@ -248,12 +405,19 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     toast,
     error,
     ready,
+    phase,
+    accounts,
     bootError,
     postReport,
     openStation,
     respond,
     saveName,
     reset,
+    signIn,
+    signUp,
+    signOut,
+    loadAccounts,
+    setRole,
     clearError,
   }
 

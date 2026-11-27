@@ -13,13 +13,24 @@ export const KINDS = [
 export type KindId = (typeof KINDS)[number]["id"]
 export type Reaction = "confirm" | "resolve"
 export type StationFilter = "all" | "open"
+export type Role = "user" | "admin"
+
+export type AccountRow = {
+  id: string
+  username: string
+  email: string
+  role: Role
+  points: number
+}
 
 export type Station = {
   id: string
   name: string
   city: string
-  modes: string[]
   code: string
+  lat: number
+  lon: number
+  weight: number
 }
 
 export type SeedReport = {
@@ -74,6 +85,8 @@ export type LedgerEntry = {
 export type AppState = {
   version: 1
   name: string
+  email: string
+  role: Role
   points: number
   ledger: LedgerEntry[]
   unlocks: Record<string, number>

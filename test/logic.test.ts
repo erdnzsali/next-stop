@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { CITY_ANCHORS, SEED, STATIONS } from "../src/data.ts"
+import { BERLIN_HBF, HAMBURG_ALTONA, SEED, SEEDED_STATION_IDS, STATIONS } from "../src/data.ts"
 import { parseHash } from "../src/hash.ts"
 import {
   RULES,
@@ -10,13 +10,14 @@ import {
   filterStations,
   freshReportCount,
   isUnlocked,
-  layoutDots,
+  listStations,
   loadState,
   materializeSeed,
   presentReport,
   relativeTime,
   rename,
   scoreReport,
+  usernameError,
   sortStations,
   unlockStation,
 } from "../src/logic.ts"
@@ -26,7 +27,7 @@ const now = 1_700_000_000_000
 
 const valid = {
   name: "Ada M.",
-  stationId: "berlin-hbf",
+  stationId: BERLIN_HBF,
   kind: "delay",
   line: "ICE 100",
   delayMin: "18",
@@ -56,7 +57,7 @@ test("posting earns points without mutating the previous state", () => {
   assert.equal(result.state.points, 12)
   assert.equal(result.state.posts[0]?.text, valid.note)
   assert.equal(result.state.name, "Ada M.")
-  assert.equal(result.state.ledger[0]?.reason, "Reported at Berlin Hbf")
+  assert.equal(result.state.ledger[0]?.reason, "Reported at Berlin Hauptbahnhof")
 })
 
 test("rejects thin notes, bad delays, unknown stations, and fast repeats", () => {
@@ -99,26 +100,28 @@ test("the ledger keeps the newest 100 entries", () => {
   }
   assert.equal(state.posts.length, 105)
   assert.equal(state.ledger.length, 100)
-  assert.equal(state.ledger[0]?.reason, "Reported at Berlin Hbf")
+  assert.equal(state.ledger[0]?.reason, "Reported at Berlin Hauptbahnhof")
 })
 
 test("unlock spends points once and expires", () => {
   const posted = addReport(emptyState(), { ...valid, id: "p1" }, now, STATIONS)
-  const poor = unlockStation(emptyState(), "berlin-hbf", now, STATIONS)
+  const poor = unlockStation(emptyState(), BERLIN_HBF, now, STATIONS)
   assert.equal(poor.ok, false)
   assert.equal(poor.state.points, 0)
   assert.equal(posted.ok, true)
   if (!posted.ok) return
 
-  const opened = unlockStation(posted.state, "berlin-hbf", now, STATIONS)
+  const opened = unlockStation(posted.state, BERLIN_HBF, now, STATIONS)
   assert.equal(opened.ok, true)
   if (!opened.ok) return
   assert.equal(opened.state.points, 4)
   assert.equal(posted.state.points, 12)
-  assert.equal(isUnlocked(opened.state, "berlin-hbf", now + 1000), true)
-  assert.equal(isUnlocked(opened.state, "berlin-hbf", now + RULES.unlockMs), false)
+  assert.equal(opened.state.ledger[0]?.detail, "30 minutes of reports")
+  assert.equal(RULES.unlockMs, 30 * 60 * 1000)
+  assert.equal(isUnlocked(opened.state, BERLIN_HBF, now + 1000), true)
+  assert.equal(isUnlocked(opened.state, BERLIN_HBF, now + RULES.unlockMs), false)
 
-  const again = unlockStation(opened.state, "berlin-hbf", now + 1000, STATIONS)
+  const again = unlockStation(opened.state, BERLIN_HBF, now + 1000, STATIONS)
   assert.equal(again.ok, false)
   assert.equal(again.state.points, 4)
   const unknown = unlockStation(opened.state, "missing", now, STATIONS)
@@ -140,7 +143,7 @@ test("reactions pay once, only on someone else's open report", () => {
   assert.match(own.error, /someone else/)
   assert.match(closed.error, /Open this station/)
 
-  const opened = unlockStation(posted.state, "berlin-hbf", now, STATIONS)
+  const opened = unlockStation(posted.state, BERLIN_HBF, now, STATIONS)
   assert.equal(opened.ok, true)
   if (!opened.ok) return
   const confirmed = applyReaction(opened.state, sample ?? null, "confirm", now + 10, STATIONS)
@@ -191,43 +194,53 @@ test("seed reports point at real stations and keep their secrets stable", () => 
   assert.equal(stationIds.size, STATIONS.length)
 })
 
-test("the board is trains only", () => {
-  assert.equal(STATIONS.length, 30)
-  const banned = /bus|zob|tram|flix/i
+test("stations are the Deutsche Bahn list and sit in Germany", () => {
+  assert.ok(STATIONS.length > 5000)
+  const berlin = STATIONS.find((station) => station.id === BERLIN_HBF)
+  assert.equal(berlin?.name, "Berlin Hauptbahnhof")
+  assert.equal(berlin?.code, "BHBF")
+  assert.ok(berlin)
+  if (!berlin) return
+  assert.ok(Math.abs(berlin.lat - 52.525592) < 0.001)
+  assert.ok(Math.abs(berlin.lon - 13.369545) < 0.001)
   for (const station of STATIONS) {
-    assert.equal(banned.test(`${station.id} ${station.name} ${station.modes.join(" ")}`), false, station.id)
-    assert.ok(station.modes.length > 0)
+    assert.ok(station.lat >= 47 && station.lat <= 55.2, station.name)
+    assert.ok(station.lon >= 5.5 && station.lon <= 15.2, station.name)
   }
   for (const report of SEED) {
-    assert.equal(banned.test(`${report.text} ${report.line ?? ""}`), false, report.id)
+    assert.equal(/flixbus/i.test(`${report.text} ${report.line ?? ""}`), false, report.id)
   }
-  assert.equal(filterStations(STATIONS, { query: "zob" }).length, 0)
+  assert.equal(filterStations(STATIONS, { query: "qqqqqqqq" }).length, 0)
+  assert.ok(filterStations(STATIONS, { query: "zob" }).some((station) => /zoblitz/i.test(station.name)))
   assert.deepEqual(
     filterStations(STATIONS, { query: "altona" }).map((station) => station.id),
-    ["hamburg-altona"],
+    [HAMBURG_ALTONA],
   )
-  assert.equal(filterStations(STATIONS, { filter: "open", isOpen: (id) => id === "berlin-hbf" }).length, 1)
-})
+  assert.ok(filterStations(STATIONS, { query: "bhbf" }).some((station) => station.id === BERLIN_HBF))
+  assert.ok(filterStations(STATIONS, { query: "munchen" }).some((station) => station.name === "München Hbf"))
+  assert.equal(filterStations(STATIONS, { filter: "open", isOpen: (id) => id === BERLIN_HBF }).length, 1)
 
-test("search and the schematic keep every city on the board", () => {
   const sorted = sortStations(STATIONS)
   assert.notEqual(sorted, STATIONS)
-  assert.equal(sorted[0]?.city, "Aachen")
+  for (let index = 1; index < sorted.length; index += 1) {
+    const prev = sorted[index - 1]
+    const curr = sorted[index]
+    if (!prev || !curr) continue
+    const order = prev.city.localeCompare(curr.city, "de") || prev.name.localeCompare(curr.name, "de")
+    assert.ok(order <= 0)
+  }
 
-  const placed = layoutDots(STATIONS, CITY_ANCHORS)
-  assert.equal(placed.length, STATIONS.length)
-  const berlin = placed.filter((station) => station.city === "Berlin")
-  assert.equal(new Set(berlin.map((station) => `${station.x},${station.y}`)).size, berlin.length)
-  for (const dot of placed) {
-    assert.ok(dot.x >= 4 && dot.x <= 96)
-    assert.ok(dot.y >= 4 && dot.y <= 96)
+  const home = listStations(STATIONS, { pinned: SEEDED_STATION_IDS })
+  assert.ok(home.length <= 48)
+  for (const id of SEEDED_STATION_IDS) {
+    assert.ok(home.some((station) => station.id === id), id)
   }
 })
 
 test("fresh count, relative time, rename, and storage", () => {
   const seed = [{
     id: "a",
-    stationId: "berlin-hbf",
+    stationId: BERLIN_HBF,
     author: "A",
     kind: "delay" as const,
     minutesAgo: 10,
@@ -238,7 +251,7 @@ test("fresh count, relative time, rename, and storage", () => {
   const state = emptyState()
   state.posts.push({
     id: "u",
-    stationId: "berlin-hbf",
+    stationId: BERLIN_HBF,
     author: "Ada",
     kind: "delay",
     line: "",
@@ -286,4 +299,13 @@ test("hash routes stay on the board, a station, a post, or the wallet", () => {
   assert.deepEqual(parseHash("#/station/berlin-hbf"), { name: "station", id: "berlin-hbf" })
   assert.deepEqual(parseHash("#/post?station=hamburg-altona"), { name: "post", stationId: "hamburg-altona" })
   assert.deepEqual(parseHash("#/wallet"), { name: "wallet" })
+  assert.deepEqual(parseHash("#/admin"), { name: "admin" })
+})
+
+test("usernames are short lowercase handles", () => {
+  assert.equal(usernameError("ada"), null)
+  assert.equal(usernameError("ada_m"), null)
+  assert.equal(usernameError("ab"), "Use 3 to 20 letters, numbers, or underscores.")
+  assert.equal(usernameError("Ada M."), "Use 3 to 20 letters, numbers, or underscores.")
+  assert.equal(usernameError("a".repeat(21)), "Use 3 to 20 letters, numbers, or underscores.")
 })

@@ -227,24 +227,41 @@ async function main() {
   await cdp.send("Console.enable")
   await setViewport(1280, 800)
   await cdp.send("Page.navigate", { url })
-  await waitFor("document.querySelector('#balance')", "app shell")
-  await evaluate("localStorage.removeItem('next-stop.v1')")
+  await waitFor("document.querySelector('#auth-form, #balance, [role=\"alert\"]')", "app shell")
+  await evaluate("localStorage.clear()")
   await cdp.send("Page.reload", { ignoreCache: true })
-  await waitFor("document.querySelector('#balance')?.dataset.points === '0'", "fresh balance")
+  await waitFor("document.querySelector('#auth-form')", "sign up")
+  const stamp = Date.now().toString(36).slice(-8)
+  const username = `ada${stamp}`.slice(0, 20)
+  const email = `${username}@gmail.com`
+  await evaluate(`(() => {
+    const set = (id, value) => { document.getElementById(id).value = value }
+    set("email", ${JSON.stringify(email)})
+    set("password", "station-30")
+    set("username", ${JSON.stringify(username)})
+    document.querySelector("#auth-form").requestSubmit()
+  })()`)
+  await waitFor("document.querySelector('#balance')?.dataset.points === '30'", "fresh balance")
 
+  await waitFor("document.querySelector('[data-map=\"stations\"] .leaflet-container, [data-map=\"stations\"].leaflet-container')", "map")
+  await waitFor("document.querySelector('.marker-cluster, .station-dot')", "map stations")
   const stationCount = await evaluate("document.querySelectorAll('[data-station]').length")
-  if (stationCount !== 30) throw new Error(`Expected 30 stations, saw ${stationCount}`)
+  if (stationCount < 36 || stationCount > 48) throw new Error(`Expected the major-station list, saw ${stationCount}`)
   const homeText = await evaluate("document.body.innerText")
-  if (/\bBus\b|\bZOB\b|FlixBus/.test(homeText)) throw new Error("Home board still mentions buses")
+  if (!homeText.includes("30 minutes")) throw new Error("Home does not say the unlock lasts 30 minutes")
+  if (homeText.includes("6 hours")) throw new Error("Home still says six hours")
+  if (/\bFlixBus\b/.test(homeText)) throw new Error("Home board mentions FlixBus")
+  const attribution = await evaluate("document.querySelector('.leaflet-control-attribution')?.textContent || ''")
+  if (!attribution.includes("OpenStreetMap")) throw new Error("Map is missing the OpenStreetMap attribution")
   await overflow()
   await shot("home")
 
-  await click('.dot[data-goto="hamburg-hbf"]')
-  await waitFor("document.querySelector('h1')?.textContent === 'Hamburg Hbf'", "Hamburg from the map")
+  await click('a[data-station="8002549"]')
+  await waitFor("document.querySelector('h1')?.textContent === 'Hamburg Hbf'", "Hamburg from the list")
   await click('a[href="#/"]')
-  await waitFor("document.querySelector('[data-station=\"berlin-hbf\"]')", "home list")
-  await click('a[data-station="berlin-hbf"]')
-  await waitFor("document.querySelector('h1')?.textContent === 'Berlin Hbf'", "Berlin station")
+  await waitFor("document.querySelector('[data-station=\"8011160\"]')", "home list")
+  await click('a[data-station="8011160"]')
+  await waitFor("document.querySelector('h1')?.textContent === 'Berlin Hauptbahnhof'", "Berlin station")
   const lockedText = await evaluate("document.body.innerText")
   if (lockedText.includes(secret) || lockedText.includes("ICE 573")) {
     throw new Error("Locked station exposed report details")
@@ -252,15 +269,14 @@ async function main() {
   const lockedCount = await evaluate("document.querySelectorAll('[data-locked=\"true\"]').length")
   if (lockedCount < 1) throw new Error("Expected locked cards")
   const disabled = await evaluate("document.querySelector('[data-action=\"ask-unlock\"]').disabled")
-  if (!disabled) throw new Error("Unlock should be disabled at 0 points")
+  if (disabled) throw new Error("Unlock should be available with the starting 30 points")
   await shot("locked")
 
-  await click('a[href="#/post?station=berlin-hbf"]')
+  await click('a[href="#/post?station=8011160"]')
   await waitFor("document.querySelector('#composer')", "composer")
   await evaluate(`(() => {
     const set = (id, value) => { document.getElementById(id).value = value }
-    set("name", "Ada M.")
-    set("station", "berlin-hbf")
+    set("station", "8011160")
     set("kind", "delay")
     set("line", "ICE 100")
     set("delay", "18")
@@ -278,7 +294,7 @@ async function main() {
     throw new Error("Posting revealed other reports")
   }
   const earned = await evaluate("document.querySelector('#balance').dataset.points")
-  if (earned !== "12") throw new Error(`Expected 12 points, saw ${earned}`)
+  if (earned !== "42") throw new Error(`Expected 42 points, saw ${earned}`)
   if (await evaluate("document.querySelector('[data-action=\"ask-unlock\"]').disabled")) {
     throw new Error("Unlock should be available after a full report")
   }
@@ -288,7 +304,7 @@ async function main() {
   await click('[data-action="spend"]')
   await waitFor(`document.body.innerText.includes(${JSON.stringify(secret)})`, "unlocked text")
   const afterSpend = await evaluate("document.querySelector('#balance').dataset.points")
-  if (afterSpend !== "4") throw new Error(`Expected 4 points after unlock, saw ${afterSpend}`)
+  if (afterSpend !== "34") throw new Error(`Expected 34 points after unlock, saw ${afterSpend}`)
   if ((await evaluate("document.body.innerText")).includes("ICE 573") === false) {
     throw new Error("Unlocked station hid the line")
   }
@@ -296,26 +312,26 @@ async function main() {
 
   await click('[data-reaction="confirm"]')
   await waitFor("document.body.innerText.includes('You confirmed this')", "confirmation")
-  if ((await evaluate("document.querySelector('#balance').dataset.points")) !== "6") {
+  if ((await evaluate("document.querySelector('#balance').dataset.points")) !== "36") {
     throw new Error("Confirming a report should add 2 points")
   }
 
   await cdp.send("Page.reload", { ignoreCache: true })
   await waitFor(`document.body.innerText.includes(${JSON.stringify(secret)})`, "persisted unlock")
-  if ((await evaluate("document.querySelector('#balance').dataset.points")) !== "6") {
+  if ((await evaluate("document.querySelector('#balance').dataset.points")) !== "36") {
     throw new Error("Points did not persist")
   }
   if (!(await evaluate("document.body.innerText.includes('You confirmed this')"))) {
     throw new Error("Confirmation did not persist")
   }
 
-  await evaluate("location.hash = '#/station/hamburg-hbf'")
+  await evaluate("location.hash = '#/station/8002549'")
   await waitFor("document.querySelector('h1')?.textContent === 'Hamburg Hbf'", "second station")
   if ((await evaluate("document.body.innerText")).includes(hamburgSecret)) {
     throw new Error("A station you cannot afford revealed a locked report")
   }
-  if (!(await evaluate("document.querySelector('[data-action=\"ask-unlock\"]').disabled"))) {
-    throw new Error("6 points should not open an 8-point station")
+  if (await evaluate("document.querySelector('[data-action=\"ask-unlock\"]').disabled")) {
+    throw new Error("The next station should still be affordable")
   }
 
   await evaluate("location.hash = '#/station/berlin-zob'")
@@ -332,32 +348,32 @@ async function main() {
   await waitFor("document.querySelector('#search')", "search")
   await evaluate(`(() => {
     const input = document.querySelector("#search")
-    input.value = "zob"
+    input.value = "qqqqqqqq"
     input.dispatchEvent(new Event("input", { bubbles: true }))
   })()`)
-  await waitFor("document.querySelectorAll('[data-station]').length === 0", "zob filter")
+  await waitFor("document.querySelectorAll('[data-station]').length === 0", "empty filter")
   await evaluate(`(() => {
     const input = document.querySelector("#search")
     input.value = "altona"
     input.dispatchEvent(new Event("input", { bubbles: true }))
   })()`)
-  await waitFor("[...document.querySelectorAll('[data-station]')].map((el) => el.dataset.station).join() === 'hamburg-altona'", "altona filter")
+  await waitFor("[...document.querySelectorAll('[data-station]')].map((el) => el.dataset.station).join() === '8002553'", "altona filter")
 
   await evaluate("location.hash = '#/wallet'")
   await waitFor("document.querySelector('#ledger')", "ledger")
   const wallet = await evaluate("document.body.innerText")
-  if (!wallet.includes("Reported at Berlin Hbf") || !wallet.includes("Opened Berlin Hbf")) {
+  if (!wallet.includes("Reported at Berlin Hauptbahnhof") || !wallet.includes("Opened Berlin Hauptbahnhof")) {
     throw new Error("Ledger is missing the earn and spend entries")
   }
   await click('[data-action="ask-reset"]')
   await waitFor("document.querySelector('[data-action=\"cancel-reset\"]')", "reset confirm")
   await click('[data-action="cancel-reset"]')
-  if ((await evaluate("document.querySelector('.balance-hero').dataset.points")) !== "6") {
+  if ((await evaluate("document.querySelector('.balance-hero').dataset.points")) !== "36") {
     throw new Error("Canceling reset changed the balance")
   }
 
   await setViewport(390, 844)
-  for (const hash of ["#/", "#/station/berlin-hbf", "#/post?station=berlin-hbf", "#/wallet"]) {
+  for (const hash of ["#/", "#/station/8011160", "#/post?station=8011160", "#/wallet"]) {
     await evaluate(`location.hash = ${JSON.stringify(hash)}`)
     await waitFor("document.querySelector('#balance')", hash)
     await new Promise((resolveWait) => setTimeout(resolveWait, 50))
@@ -372,7 +388,7 @@ async function main() {
   await click('[data-action="ask-reset"]')
   await waitFor("document.querySelector('[data-action=\"do-reset\"]')", "cleanup confirm")
   await click('[data-action="do-reset"]')
-  await waitFor("document.querySelector('#balance')?.dataset.points === '0'", "cleaned balance")
+  await waitFor("document.querySelector('#balance')?.dataset.points === '30'", "cleaned balance")
 
   const serious = cdp.errors.filter((error) => !/favicon/i.test(error))
   if (serious.length) throw new Error(`Page errors:\n${serious.join("\n")}`)

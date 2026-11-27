@@ -1,0 +1,44 @@
+"use client"
+
+import { useEffect, useState } from "react"
+
+export type ThemeName = "light" | "dark"
+
+const STORAGE_KEY = "theme"
+
+export function readTheme(): ThemeName {
+  if (typeof document === "undefined") return "light"
+  return document.documentElement.dataset.theme === "dark" ? "dark" : "light"
+}
+
+export function applyTheme(theme: ThemeName) {
+  document.documentElement.dataset.theme = theme
+  localStorage.setItem(STORAGE_KEY, theme)
+  window.dispatchEvent(new Event("themechange"))
+}
+
+export function useTheme(): ThemeName {
+  const [theme, setTheme] = useState<ThemeName>("light")
+  useEffect(() => {
+    const sync = () => setTheme(readTheme())
+    sync()
+    window.addEventListener("themechange", sync)
+    return () => window.removeEventListener("themechange", sync)
+  }, [])
+  return theme
+}
+
+export function ThemeButton({ floating = false }: { floating?: boolean }) {
+  const theme = useTheme()
+  return (
+    <button
+      type="button"
+      className={floating ? "ghost theme-floating" : "ghost"}
+      data-action="theme"
+      aria-pressed={theme === "dark"}
+      onClick={() => applyTheme(readTheme() === "dark" ? "light" : "dark")}
+    >
+      {theme === "dark" ? "Light" : "Dark"}
+    </button>
+  )
+}

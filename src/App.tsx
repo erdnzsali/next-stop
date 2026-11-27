@@ -22,6 +22,7 @@ import {
   summarizeFeed,
 } from "./logic.ts"
 import { useStore } from "./store.tsx"
+import { ThemeButton } from "./theme.tsx"
 import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
 
 const StationMap = dynamic(
@@ -77,21 +78,27 @@ export function App({ route }: { route: Route }) {
 
   if (bootError) {
     return (
-      <main id="main" className="sheet wrap">
-        <p className="eyebrow">Trains in Germany</p>
-        <h1>Next Stop</h1>
-        <p role="alert">{bootError}</p>
-      </main>
+      <>
+        <ThemeButton floating />
+        <main id="main" className="sheet wrap">
+          <p className="eyebrow">Trains in Germany</p>
+          <h1>Next Stop</h1>
+          <p role="alert">{bootError}</p>
+        </main>
+      </>
     )
   }
 
   if (!ready) {
     return phase === "auth" ? <AuthScreen /> : (
-      <main id="main" className="sheet wrap">
-        <p className="eyebrow">Trains in Germany</p>
-        <h1>Next Stop</h1>
-        <p>Opening the board…</p>
-      </main>
+      <>
+        <ThemeButton floating />
+        <main id="main" className="sheet wrap">
+          <p className="eyebrow">Trains in Germany</p>
+          <h1>Next Stop</h1>
+          <p>Opening the board…</p>
+        </main>
+      </>
     )
   }
 
@@ -141,6 +148,7 @@ function Header({ route }: { route: Route }) {
         <div className="who">
           <span>{state.name}</span>
           <small>{state.role === "admin" ? "Admin" : "User"}</small>
+          <ThemeButton />
           <button type="button" className="ghost" data-action="sign-out" onClick={() => void signOut()}>
             Sign out
           </button>
@@ -171,7 +179,9 @@ function AuthScreen() {
   }
 
   return (
-    <main id="main" className="sheet wrap auth-card">
+    <>
+      <ThemeButton floating />
+      <main id="main" className="sheet wrap auth-card">
       <p className="eyebrow">Trains in Germany</p>
       <h1>{mode === "up" ? "Create an account" : "Sign in"}</h1>
       <p className="lede">
@@ -206,7 +216,8 @@ function AuthScreen() {
           Create an account
         </button>
       )}
-    </main>
+      </main>
+    </>
   )
 }
 
@@ -220,7 +231,9 @@ function UsernameScreen() {
   }
 
   return (
-    <main id="main" className="sheet wrap auth-card">
+    <>
+      <ThemeButton floating />
+      <main id="main" className="sheet wrap auth-card">
       <p className="eyebrow">Trains in Germany</p>
       <h1>Choose a username</h1>
       <p className="lede">This name appears on the reports you post. Use 3 to 20 letters, numbers, or underscores.</p>
@@ -235,7 +248,8 @@ function UsernameScreen() {
       <button type="button" className="secondary" data-action="sign-out" onClick={() => void signOut()}>
         Sign out
       </button>
-    </main>
+      </main>
+    </>
   )
 }
 

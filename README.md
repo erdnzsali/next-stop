@@ -24,6 +24,8 @@ npm install
 npm run dev
 ```
 
+The board follows this browser's light or dark setting. Dark and Light, in the corner or in the header after you sign in, save the other choice.
+
 `npm run stations` rebuilds the station snapshot from the `db-stations` package.
 
 ## Check

@@ -235,6 +235,18 @@ async function main() {
   await evaluate("localStorage.clear()")
   await cdp.send("Page.reload", { ignoreCache: true })
   await waitFor("document.querySelector('#auth-form')", "sign up")
+  await evaluate(`(() => {
+    localStorage.setItem("theme", "light")
+    document.documentElement.dataset.theme = "light"
+    window.dispatchEvent(new Event("themechange"))
+  })()`)
+  await waitFor("document.querySelector('[data-action=\"theme\"]').textContent === 'Dark'", "dark control")
+  await click('[data-action="theme"]')
+  await waitFor("document.documentElement.dataset.theme === 'dark'", "dark theme")
+  const darkBg = await evaluate("getComputedStyle(document.body).backgroundColor")
+  if (darkBg === "rgb(230, 222, 206)") throw new Error("Dark mode kept the paper background")
+  await click('[data-action="theme"]')
+  await waitFor("document.documentElement.dataset.theme === 'light'", "light theme")
   const stamp = Date.now().toString(36).slice(-8)
   const username = `ada${stamp}`.slice(0, 20)
   const email = `${username}@gmail.com`

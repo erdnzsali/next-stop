@@ -8,14 +8,14 @@ The map shows the Deutsche Bahn station list from [db-stations](https://github.c
 
 1. In Supabase, open the SQL editor and run `supabase/schema.sql`. Run it again after this update: it adds usernames, roles, and the 30-point start, and it still reloads the stations.
 2. Leave Authentication → Providers → Email on. Turn Confirm email off, or a new account cannot enter the board.
-3. Copy the project URL and the anon key. In Vercel, add them as Config variables, not Secrets:
+3. Copy the project URL and the anon key. In Vercel, use the Next.js preset and add them as environment variables:
 
 ```
-VITE_SUPABASE_URL
-VITE_SUPABASE_ANON_KEY
+NEXT_PUBLIC_SUPABASE_URL
+NEXT_PUBLIC_SUPABASE_ANON_KEY
 ```
 
-Redeploy after saving them. Vite reads those values at build time. For a local copy, put the same lines in `.env`.
+Redeploy after saving them. Next.js inlines those values at build time. A local copy uses the same lines in `.env`. If those names are missing, `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` are still read at build time.
 
 ## Run
 

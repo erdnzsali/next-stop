@@ -292,7 +292,7 @@ test("fresh count, relative time, rename, and storage", () => {
   assert.equal(loadState(JSON.stringify(dirty)).posts.length, 0)
 })
 
-test("hash routes stay on the board, a station, a post, or the wallet", () => {
+test("routes stay on the board, a station, a post, or the wallet", () => {
   assert.deepEqual(parseHash(""), { name: "home" })
   assert.deepEqual(parseHash("#/"), { name: "home" })
   assert.deepEqual(parseHash("#/nope"), { name: "home" })
@@ -300,6 +300,12 @@ test("hash routes stay on the board, a station, a post, or the wallet", () => {
   assert.deepEqual(parseHash("#/post?station=hamburg-altona"), { name: "post", stationId: "hamburg-altona" })
   assert.deepEqual(parseHash("#/wallet"), { name: "wallet" })
   assert.deepEqual(parseHash("#/admin"), { name: "admin" })
+  assert.deepEqual(parseHash("/"), { name: "home" })
+  assert.deepEqual(parseHash("/nope"), { name: "home" })
+  assert.deepEqual(parseHash("/station/berlin-hbf"), { name: "station", id: "berlin-hbf" })
+  assert.deepEqual(parseHash("/post?station=hamburg-altona"), { name: "post", stationId: "hamburg-altona" })
+  assert.deepEqual(parseHash("/wallet"), { name: "wallet" })
+  assert.deepEqual(parseHash("/admin"), { name: "admin" })
 })
 
 test("usernames are short lowercase handles", () => {

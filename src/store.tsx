@@ -140,7 +140,7 @@ function parseAccounts(value: unknown): AccountRow[] {
 }
 
 async function sessionUser() {
-  if (!supabase) throw new Error("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+  if (!supabase) throw new Error("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then redeploy.")
   const existing = await supabase.auth.getSession()
   if (existing.error) throw existing.error
   const user = existing.data.session?.user
@@ -152,7 +152,7 @@ async function sessionUser() {
 }
 
 async function callBoard(fn: string, args?: Record<string, string>): Promise<Board> {
-  if (!supabase) throw new Error("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+  if (!supabase) throw new Error("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then redeploy.")
   const { data, error } = args ? await supabase.rpc(fn, args) : await supabase.rpc(fn)
   if (error) throw new Error(explain(error.message))
   if (!isRecord(data)) throw new Error("The board returned an unexpected response.")
@@ -299,7 +299,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   async function signIn(email: string, password: string): Promise<boolean> {
     if (!supabase) {
-      setError("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+      setError("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then redeploy.")
       return false
     }
     const { error: authError } = await supabase.auth.signInWithPassword({
@@ -317,7 +317,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   async function signUp(email: string, password: string, username: string): Promise<boolean> {
     if (!supabase) {
-      setError("Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, then redeploy.")
+      setError("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then redeploy.")
       return false
     }
     const handle = cleanUsername(username)

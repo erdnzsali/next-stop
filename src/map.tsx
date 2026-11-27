@@ -1,9 +1,10 @@
+"use client"
+
+import { useRouter } from "next/navigation"
 import { useEffect, useLayoutEffect, useRef } from "react"
 import * as L from "leaflet"
 import { MarkerClusterGroup } from "leaflet.markercluster"
 import type { Station } from "./types.ts"
-import "leaflet/dist/leaflet.css"
-import "leaflet.markercluster/dist/MarkerCluster.Default.css"
 
 const GERMANY_CENTER: L.LatLngExpression = [51.2, 10.4]
 const GERMANY_ZOOM = 6
@@ -29,6 +30,7 @@ export function StationMap({
   openKey: string
   fit: boolean
 }) {
+  const router = useRouter()
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const clusterRef = useRef<MarkerClusterGroup | null>(null)
@@ -77,7 +79,7 @@ export function StationMap({
           keyboard: false,
         })
         marker.on("click", () => {
-          location.hash = `#/station/${station.id}`
+          router.push(`/station/${encodeURIComponent(station.id)}`)
         })
         return marker
       }),
@@ -85,7 +87,7 @@ export function StationMap({
     // The cluster package types its own Leaflet copy, so Layer is not identical here.
     map.addLayer(group as unknown as L.Layer)
     clusterRef.current = group
-  }, [stationKey, openKey, stations])
+  }, [stationKey, openKey, stations, router])
 
   useEffect(() => {
     const map = mapRef.current

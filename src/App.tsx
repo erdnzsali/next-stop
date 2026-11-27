@@ -1,3 +1,8 @@
+"use client"
+
+import dynamic from "next/dynamic"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
 import { BERLIN_HBF, SEEDED_STATION_IDS, STATIONS } from "./data.ts"
 import type { Route } from "./hash.ts"
@@ -16,10 +21,13 @@ import {
   scoreReport,
   summarizeFeed,
 } from "./logic.ts"
-import { StationMap } from "./map.tsx"
-import { useRoute } from "./route.ts"
 import { useStore } from "./store.tsx"
 import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
+
+const StationMap = dynamic(
+  () => import("./map.tsx").then((mod) => mod.StationMap),
+  { ssr: false },
+)
 
 function initials(name: string): string {
   const letters = name
@@ -55,8 +63,7 @@ function pageTitle(route: Route): string {
   return "Next Stop"
 }
 
-export function App() {
-  const route = useRoute()
+export function App({ route }: { route: Route }) {
   const { toast, clearError, ready, phase, bootError, state } = useStore()
   const key = routeKey(route)
 
@@ -116,19 +123,19 @@ function Header({ route }: { route: Route }) {
   return (
     <header className="canopy">
       <div className="wrap canopy-inner">
-        <a className="brand" href="#/">
+        <Link className="brand" href="/">
           <span className="brand-mark" aria-hidden="true" />
           <span>
             <strong>Next Stop</strong>
             <small>Trains in Germany</small>
           </span>
-        </a>
+        </Link>
         <nav>
-          <a href="#/" aria-current={board ? "page" : undefined}>Board</a>
-          <a href="#/post" aria-current={route.name === "post" ? "page" : undefined}>Post</a>
-          <a href="#/wallet" aria-current={route.name === "wallet" ? "page" : undefined}>Wallet</a>
+          <Link href="/" aria-current={board ? "page" : undefined}>Board</Link>
+          <Link href="/post" aria-current={route.name === "post" ? "page" : undefined}>Post</Link>
+          <Link href="/wallet" aria-current={route.name === "wallet" ? "page" : undefined}>Wallet</Link>
           {state.role === "admin" ? (
-            <a href="#/admin" aria-current={route.name === "admin" ? "page" : undefined}>Admin</a>
+            <Link href="/admin" aria-current={route.name === "admin" ? "page" : undefined}>Admin</Link>
           ) : null}
         </nav>
         <div className="who">
@@ -138,10 +145,10 @@ function Header({ route }: { route: Route }) {
             Sign out
           </button>
         </div>
-        <a className="ticket" id="balance" href="#/wallet" data-points={state.points}>
+        <Link className="ticket" id="balance" href="/wallet" data-points={state.points}>
           <span>Points</span>
           <strong>{state.points}</strong>
-        </a>
+        </Link>
       </div>
     </header>
   )
@@ -334,7 +341,7 @@ function HomePage() {
           ) : listed.map((station) => {
             const summary = summarizeFeed(station.id, feed, state, now)
             return (
-              <a key={station.id} className="station-row" href={`#/station/${station.id}`} data-station={station.id}>
+              <Link key={station.id} className="station-row" href={`/station/${station.id}`} data-station={station.id}>
                 <span className="row-main">
                   <span className="pip train">{station.code || "—"}</span>
                   <span className="name">{station.name}</span>
@@ -346,7 +353,7 @@ function HomePage() {
                 <span className={summary.open ? "status open" : "status"}>
                   {summary.open ? "Open" : `${summary.total} reports`}
                 </span>
-              </a>
+              </Link>
             )
           })}
         </div>
@@ -364,10 +371,10 @@ function StationPage({ id }: { id: string }) {
 function UnknownStation() {
   return (
     <section className="sheet wrap">
-      <p className="crumb"><a href="#/">All stations</a></p>
+      <p className="crumb"><Link href="/">All stations</Link></p>
       <h1>Unknown station</h1>
       <p>That stop is not on this train board.</p>
-      <p><a className="button" href="#/">Back to the board</a></p>
+      <p><Link className="button" href="/">Back to the board</Link></p>
     </section>
   )
 }
@@ -388,12 +395,12 @@ function StationBoard({ stationId }: { stationId: string }) {
     <section className="sheet wrap">
       <div className="station-head">
         <div>
-          <p className="crumb"><a href="#/">All stations</a></p>
+          <p className="crumb"><Link href="/">All stations</Link></p>
           <p className="code">{station.code}</p>
           <h1>{station.name}</h1>
           <p className="meta">{station.city}</p>
         </div>
-        <a className="button" href={`#/post?station=${station.id}`}>Post what you saw</a>
+        <Link className="button" href={`/post?station=${station.id}`}>Post what you saw</Link>
       </div>
       {!open && summary.others > 0 ? (
         <div className="unlock-bar">
@@ -557,6 +564,7 @@ function StationPicker({ defaultId }: { defaultId: string }) {
 }
 
 function PostPage({ stationId }: { stationId: string }) {
+  const router = useRouter()
   const { state, error, postReport } = useStore()
   const known = STATIONS.some((station) => station.id === stationId)
   const selected = known ? stationId : BERLIN_HBF
@@ -575,7 +583,7 @@ function PostPage({ stationId }: { stationId: string }) {
       platform: String(data.get("platform") ?? ""),
       note: String(data.get("note") ?? ""),
     })
-    if (ok) location.hash = `#/station/${encodeURIComponent(nextStation)}`
+    if (ok) router.push(`/station/${encodeURIComponent(nextStation)}`)
   }
 
   function onInput(event: FormEvent<HTMLFormElement>) {
@@ -589,7 +597,7 @@ function PostPage({ stationId }: { stationId: string }) {
 
   return (
     <section className="sheet wrap">
-      <p className="crumb"><a href="#/">All stations</a></p>
+      <p className="crumb"><Link href="/">All stations</Link></p>
       <h1>Post a report</h1>
       <p className="lede">
         Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
@@ -650,7 +658,7 @@ function WalletPage() {
 
   return (
     <section className="sheet wrap">
-      <p className="crumb"><a href="#/">All stations</a></p>
+      <p className="crumb"><Link href="/">All stations</Link></p>
       <h1>Your account</h1>
       <p className="balance-hero" data-points={state.points}>{state.points}</p>
       <p className="lede">
@@ -671,7 +679,7 @@ function WalletPage() {
         <ul className="plain">
           {open.map((item) => (
             <li key={item.stationId}>
-              <a href={`#/station/${item.stationId}`}>{item.station?.name}</a>
+              <Link href={`/station/${item.stationId}`}>{item.station?.name}</Link>
               {" · "}until {formatClock(item.until)}
             </li>
           ))}
@@ -727,7 +735,7 @@ function AdminPage() {
   if (state.role !== "admin") {
     return (
       <section className="sheet wrap">
-        <p className="crumb"><a href="#/">All stations</a></p>
+        <p className="crumb"><Link href="/">All stations</Link></p>
         <h1>Admins only</h1>
         <p>This page lists accounts. Your role is user.</p>
       </section>
@@ -736,7 +744,7 @@ function AdminPage() {
 
   return (
     <section className="sheet wrap">
-      <p className="crumb"><a href="#/">All stations</a></p>
+      <p className="crumb"><Link href="/">All stations</Link></p>
       <h1>Accounts</h1>
       <p className="lede">Make someone an admin or a regular user. Usernames stay on their reports.</p>
       {error ? <p role="alert">{error}</p> : null}

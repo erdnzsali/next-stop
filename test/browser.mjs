@@ -177,8 +177,8 @@ async function waitForPreview(url) {
 async function main() {
   const port = await freePort()
   const debugPort = await freePort()
-  const viteBin = resolve(root, "node_modules/.bin/vite")
-  server = spawn(viteBin, ["preview", "--host", "127.0.0.1", "--port", String(port), "--strictPort"], {
+  const nextBin = resolve(root, "node_modules/.bin/next")
+  server = spawn(nextBin, ["start", "--hostname", "127.0.0.1", "--port", String(port)], {
     cwd: root,
     stdio: ["ignore", "pipe", "pipe"],
   })
@@ -189,6 +189,10 @@ async function main() {
   server.stderr.on("data", (chunk) => { serverLog += chunk })
   const url = `http://127.0.0.1:${port}/`
   await waitForPreview(url)
+
+  async function go(path) {
+    await cdp.send("Page.navigate", { url: new URL(path, url).href })
+  }
 
   profile = `/tmp/next-stop-chrome-${debugPort}`
   chrome = spawn(chromeBin, [
@@ -258,7 +262,7 @@ async function main() {
 
   await click('a[data-station="8002549"]')
   await waitFor("document.querySelector('h1')?.textContent === 'Hamburg Hbf'", "Hamburg from the list")
-  await click('a[href="#/"]')
+  await click('a[href="/"]')
   await waitFor("document.querySelector('[data-station=\"8011160\"]')", "home list")
   await click('a[data-station="8011160"]')
   await waitFor("document.querySelector('h1')?.textContent === 'Berlin Hauptbahnhof'", "Berlin station")
@@ -272,7 +276,7 @@ async function main() {
   if (disabled) throw new Error("Unlock should be available with the starting 30 points")
   await shot("locked")
 
-  await click('a[href="#/post?station=8011160"]')
+  await click('a[href="/post?station=8011160"]')
   await waitFor("document.querySelector('#composer')", "composer")
   await evaluate(`(() => {
     const set = (id, value) => { document.getElementById(id).value = value }
@@ -325,7 +329,7 @@ async function main() {
     throw new Error("Confirmation did not persist")
   }
 
-  await evaluate("location.hash = '#/station/8002549'")
+  await go("/station/8002549")
   await waitFor("document.querySelector('h1')?.textContent === 'Hamburg Hbf'", "second station")
   if ((await evaluate("document.body.innerText")).includes(hamburgSecret)) {
     throw new Error("A station you cannot afford revealed a locked report")
@@ -334,7 +338,7 @@ async function main() {
     throw new Error("The next station should still be affordable")
   }
 
-  await evaluate("location.hash = '#/station/berlin-zob'")
+  await go("/station/berlin-zob")
   await waitFor("document.querySelector('h1')?.textContent === 'Unknown station'", "removed bus stop")
   if (await evaluate("document.querySelector('[data-action=\"ask-unlock\"]')")) {
     throw new Error("An unknown stop should not offer an unlock")
@@ -344,7 +348,7 @@ async function main() {
     throw new Error("Unknown stop exposed a bus label or a locked report")
   }
 
-  await evaluate("location.hash = '#/'")
+  await go("/")
   await waitFor("document.querySelector('#search')", "search")
   await evaluate(`(() => {
     const input = document.querySelector("#search")
@@ -359,7 +363,7 @@ async function main() {
   })()`)
   await waitFor("[...document.querySelectorAll('[data-station]')].map((el) => el.dataset.station).join() === '8002553'", "altona filter")
 
-  await evaluate("location.hash = '#/wallet'")
+  await go("/wallet")
   await waitFor("document.querySelector('#ledger')", "ledger")
   const wallet = await evaluate("document.body.innerText")
   if (!wallet.includes("Reported at Berlin Hauptbahnhof") || !wallet.includes("Opened Berlin Hauptbahnhof")) {
@@ -373,17 +377,17 @@ async function main() {
   }
 
   await setViewport(390, 844)
-  for (const hash of ["#/", "#/station/8011160", "#/post?station=8011160", "#/wallet"]) {
-    await evaluate(`location.hash = ${JSON.stringify(hash)}`)
-    await waitFor("document.querySelector('#balance')", hash)
+  for (const path of ["/", "/station/8011160", "/post?station=8011160", "/wallet"]) {
+    await go(path)
+    await waitFor("document.querySelector('#balance')", path)
     await new Promise((resolveWait) => setTimeout(resolveWait, 50))
     await overflow()
   }
-  await evaluate("location.hash = '#/'")
+  await go("/")
   await waitFor("document.querySelector('#search')", "mobile home")
   await shot("mobile")
 
-  await evaluate("location.hash = '#/wallet'")
+  await go("/wallet")
   await waitFor("document.querySelector('[data-action=\"ask-reset\"]')", "cleanup reset")
   await click('[data-action="ask-reset"]')
   await waitFor("document.querySelector('[data-action=\"do-reset\"]')", "cleanup confirm")

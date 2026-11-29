@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { STATIONS } from "./data.ts"
 import { RULES, UNLOCK_MINUTES, cleanUsername, emptyState, usernameError, validateReport } from "./logic.ts"
+import { PHOTO_BUCKET, compressPhoto, photoFileError, photoPaths, reportPhotoPath, signReportPhotos } from "./photos.ts"
 import { supabase } from "./supabase.ts"
 import type { AccountRow, AppState, KindId, LedgerEntry, PresentedReport, Reaction, ReportInput, Role } from "./types.ts"
 import { KINDS } from "./types.ts"
@@ -58,7 +59,7 @@ function explain(message: string): string {
   if (/already registered|already been registered/i.test(message)) {
     return "That email already has an account. Sign in instead."
   }
-  if (/my_board|schema cache|could not find the function|PGRST202/i.test(message)) {
+  if (/my_board|schema cache|could not find the function|PGRST202|Bucket not found|row-level security|report-photos/i.test(message)) {
     return "Run supabase/schema.sql in the Supabase SQL editor, then refresh."
   }
   return message
@@ -68,6 +69,9 @@ function readPresented(value: unknown): PresentedReport | null {
   if (!isRecord(value) || typeof value.id !== "string" || typeof value.stationId !== "string") return null
   const locked = value.locked !== false
   const kind = KINDS.find((item) => item.id === value.kind)?.id ?? null
+  const photoCount = typeof value.photoCount === "number"
+    ? Math.max(0, Math.min(RULES.maxPhotos, Math.trunc(value.photoCount)))
+    : 0
   const base = {
     id: value.id,
     stationId: value.stationId,
@@ -75,9 +79,11 @@ function readPresented(value: unknown): PresentedReport | null {
     createdAt: typeof value.createdAt === "number" ? value.createdAt : Date.now(),
     own: value.own === true,
     sample: value.sample === true,
+    photoCount,
+    photoUrls: [] as string[],
   }
   if (locked && !base.own) {
-    return { ...base, locked: true, kind: null, line: "", delayMin: null, platform: "", text: "" }
+    return { ...base, locked: true, kind: null, line: "", delayMin: null, platform: "", text: "", photos: [] }
   }
   return {
     ...base,
@@ -87,6 +93,7 @@ function readPresented(value: unknown): PresentedReport | null {
     delayMin: typeof value.delayMin === "number" ? value.delayMin : null,
     platform: typeof value.platform === "string" ? value.platform : "",
     text: typeof value.text === "string" ? value.text : "",
+    photos: photoPaths(value.photos),
   }
 }
 
@@ -171,11 +178,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const [bootError, setBootError] = useState("")
   const ticket = useRef(0)
   const busy = useRef(0)
+  const boardGen = useRef(0)
+  const posting = useRef(false)
 
-  const acceptBoard = useCallback((board: Board) => {
+  const acceptBoard = useCallback(async (board: Board) => {
+    const generation = ++boardGen.current
     const next = applyBoard(board)
+    const feedWithPhotos = supabase ? await signReportPhotos(supabase, next.feed) : next.feed
+    if (generation !== boardGen.current) return
     setState(next.state)
-    setFeed(next.feed)
+    setFeed(feedWithPhotos)
     setNow(Date.now())
   }, [])
 
@@ -194,7 +206,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const board = await callBoard("my_board")
       if (id !== ticket.current || busy.current > 0) return
       if (board.ok === false) throw new Error(board.error || "The board could not be opened.")
-      acceptBoard(board)
+      await acceptBoard(board)
       setPhase("board")
       setReady(true)
       setBootError("")
@@ -243,7 +255,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return false
       }
       ticket.current += 1
-      acceptBoard(board)
+      await acceptBoard(board)
       setError("")
       setToast(success(result))
       return true
@@ -255,21 +267,77 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  async function removeUploaded(paths: string[]) {
+    if (!supabase || paths.length === 0) return
+    await supabase.storage.from(PHOTO_BUCKET).remove(paths)
+  }
+
   async function postReport(input: ReportInput): Promise<boolean> {
-    const localError = validateReport(input, state, Date.now(), STATIONS)
+    if (posting.current) return false
+    const files = input.photos ?? []
+    const localError = validateReport({ ...input, photoCount: files.length }, state, Date.now(), STATIONS)
     if (localError) {
       setError(localError)
       return false
     }
-    return mutate("post_report", {
-      p_station_id: String(input.stationId ?? ""),
-      p_kind: String(input.kind ?? ""),
-      p_line: String(input.line ?? ""),
-      p_delay_min: input.delayMin == null ? "" : String(input.delayMin),
-      p_platform: String(input.platform ?? ""),
-      p_note: String(input.note ?? ""),
-      p_author_name: String(input.name ?? ""),
-    }, (board) => `You earned ${board.earned ?? 0} points.`)
+    for (const file of files) {
+      const problem = photoFileError(file)
+      if (problem) {
+        setError(problem)
+        return false
+      }
+    }
+    posting.current = true
+    const uploaded: string[] = []
+    let posted = false
+    try {
+      const args: Record<string, string> = {
+        p_station_id: String(input.stationId ?? ""),
+        p_kind: String(input.kind ?? ""),
+        p_line: String(input.line ?? ""),
+        p_delay_min: input.delayMin == null ? "" : String(input.delayMin),
+        p_platform: String(input.platform ?? ""),
+        p_note: String(input.note ?? ""),
+        p_author_name: String(input.name ?? ""),
+      }
+      if (files.length > 0) {
+        if (!supabase) throw new Error("Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY, then redeploy.")
+        const user = await sessionUser()
+        if (!user) {
+          setPhase("auth")
+          setReady(false)
+          setError("Sign in again.")
+          return false
+        }
+        const reportId = crypto.randomUUID()
+        const prepared = await Promise.all(files.map((file) => compressPhoto(file)))
+        for (let index = 0; index < prepared.length; index += 1) {
+          const path = reportPhotoPath(user.id, reportId, index)
+          const saved = await supabase.storage.from(PHOTO_BUCKET).upload(path, prepared[index], {
+            contentType: "image/jpeg",
+            upsert: false,
+          })
+          if (saved.error) throw new Error(explain(saved.error.message))
+          uploaded.push(path)
+        }
+        args.p_report_id = reportId
+        args.p_photo_count = String(files.length)
+      }
+      posted = await mutate("post_report", args, (board) => `You earned ${board.earned ?? 0} points.`)
+      return posted
+    } catch (caught) {
+      setError(explain(caught instanceof Error ? caught.message : "That photo could not be posted."))
+      return false
+    } finally {
+      if (!posted) {
+        try {
+          await removeUploaded(uploaded)
+        } catch {
+          // The report was not saved. A leftover photo is removed on the next reset.
+        }
+      }
+      posting.current = false
+    }
   }
 
   function openStation(stationId: string): Promise<boolean> {
@@ -388,7 +456,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return false
       }
       setAccounts(parseAccounts(result.accounts))
-      if (result.board && result.board.ok !== false) acceptBoard(result.board)
+      if (result.board && result.board.ok !== false) await acceptBoard(result.board)
       setError("")
       setToast(role === "admin" ? "Admin saved." : "User saved.")
       return true

@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react"
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react"
 import { BERLIN_HBF, SEEDED_STATION_IDS, STATIONS } from "./data.ts"
 import type { Route } from "./hash.ts"
 import {
@@ -21,6 +21,7 @@ import {
   scoreReport,
   summarizeFeed,
 } from "./logic.ts"
+import { photoFileError } from "./photos.ts"
 import { useStore } from "./store.tsx"
 import { ThemeButton } from "./theme.tsx"
 import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
@@ -501,11 +502,17 @@ function FeedCard({
       </header>
       {card.locked ? (
         <>
+          {card.photoCount > 0 ? (
+            <p className="photo-hidden">
+              {card.photoCount === 1 ? "1 photo" : `${card.photoCount} photos`} hidden
+            </p>
+          ) : null}
           <div className="redacted" aria-hidden="true"><span /><span /><span /></div>
-          <p className="lock-note">The line, the gleis, and the note stay hidden until you open this station.</p>
+          <p className="lock-note">The line, the gleis, the note, and any photos stay hidden until you open this station.</p>
         </>
       ) : (
         <>
+          <ReportPhotos urls={card.photoUrls} count={card.photoCount} />
           {facts ? <p className="facts">{facts}</p> : null}
           <p className="body">{card.text}</p>
           {card.own ? null : reaction === "confirm" ? (
@@ -525,6 +532,76 @@ function FeedCard({
         </>
       )}
     </article>
+  )
+}
+
+function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
+  const [open, setOpen] = useState<number | null>(null)
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    const node = dialog.current
+    if (!node) return
+    if (open == null) {
+      if (node.open) node.close()
+      return
+    }
+    if (!node.open) node.showModal()
+  }, [open])
+
+  if (count === 0) return null
+  if (urls.length === 0) return <p className="photo-hidden">Photo unavailable</p>
+
+  return (
+    <>
+      <div className={`photo-grid count-${Math.min(urls.length, 4)}`}>
+        {urls.map((url, index) => (
+          <button
+            key={url}
+            type="button"
+            className="photo-tile"
+            onClick={() => setOpen(index)}
+          >
+            <img src={url} alt={`Photo ${index + 1} of ${urls.length} from this report`} />
+          </button>
+        ))}
+      </div>
+      <dialog
+        ref={dialog}
+        className="photo-dialog"
+        onClose={() => setOpen(null)}
+        onClick={(event) => {
+          if (event.target === dialog.current) dialog.current?.close()
+        }}
+      >
+        {open != null && urls[open] ? (
+          <img src={urls[open]} alt={`Photo ${open + 1} of ${urls.length} from this report`} />
+        ) : null}
+        <form method="dialog">
+          <button type="submit" className="secondary">Close</button>
+        </form>
+      </dialog>
+    </>
+  )
+}
+
+function PhotoPreviews({ photos, onRemove }: { photos: File[]; onRemove: (index: number) => void }) {
+  const urls = useMemo(() => photos.map((file) => URL.createObjectURL(file)), [photos])
+  useEffect(() => () => {
+    for (const url of urls) URL.revokeObjectURL(url)
+  }, [urls])
+  if (photos.length === 0) return null
+  return (
+    <div className={`photo-grid count-${Math.min(photos.length, 4)}`}>
+      {photos.map((file, index) => (
+        <figure key={`${file.name}-${file.lastModified}-${index}`} className="photo-preview">
+          <img src={urls[index]} alt="" />
+          <button type="button" className="secondary" aria-label={`Remove photo ${index + 1}`} onClick={() => onRemove(index)}>
+            Remove
+          </button>
+        </figure>
+      ))}
+    </div>
   )
 }
 
@@ -583,11 +660,16 @@ function PostPage({ stationId }: { stationId: string }) {
   const known = STATIONS.some((station) => station.id === stationId)
   const selected = known ? stationId : BERLIN_HBF
   const [preview, setPreview] = useState(RULES.basePoints)
+  const [photos, setPhotos] = useState<File[]>([])
+  const [photoNote, setPhotoNote] = useState("")
+  const [pending, setPending] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
+    if (pending) return
     const data = new FormData(event.currentTarget)
     const nextStation = String(data.get("station") ?? "")
+    setPending(true)
     const ok = await postReport({
       name: state.name,
       stationId: nextStation,
@@ -596,8 +678,31 @@ function PostPage({ stationId }: { stationId: string }) {
       delayMin: String(data.get("delay") ?? ""),
       platform: String(data.get("platform") ?? ""),
       note: String(data.get("note") ?? ""),
+      photos,
     })
+    setPending(false)
     if (ok) router.push(`/station/${encodeURIComponent(nextStation)}`)
+  }
+
+  function onPhotos(event: ChangeEvent<HTMLInputElement>) {
+    const picked = [...event.target.files ?? []]
+    event.target.value = ""
+    const next = [...photos]
+    let problem = ""
+    for (const file of picked) {
+      if (next.length >= RULES.maxPhotos) {
+        problem = `Add up to ${RULES.maxPhotos} photos.`
+        break
+      }
+      const fileProblem = photoFileError(file)
+      if (fileProblem) {
+        problem = fileProblem
+        continue
+      }
+      next.push(file)
+    }
+    setPhotos(next)
+    setPhotoNote(problem)
   }
 
   function onInput(event: FormEvent<HTMLFormElement>) {
@@ -616,7 +721,8 @@ function PostPage({ stationId }: { stationId: string }) {
       <p className="lede">
         Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
         Naming the line, and a delay or a gleis, raises it from {RULES.basePoints} to {RULES.maxPoints} points.
-        The note stays hidden until that station is open. It is posted as {state.name}.
+        You can add up to {RULES.maxPhotos} photos. The note and the photos stay hidden until that station is open.
+        It is posted as {state.name}.
       </p>
       <form id="composer" className="form-grid two" onSubmit={onSubmit} onInput={onInput}>
         <label>
@@ -647,10 +753,27 @@ function PostPage({ stationId }: { stationId: string }) {
           Note
           <textarea id="note" name="note" defaultValue="" maxLength={RULES.maxNote} />
         </label>
+        <div className="span-2 photo-field">
+          <label htmlFor="photos">Photos</label>
+          <p className="fine">Optional. JPEG, PNG, WebP, or GIF. Up to {RULES.maxPhotos}.</p>
+          <input
+            id="photos"
+            name="photos"
+            type="file"
+            accept="image/jpeg,image/png,image/webp,image/gif"
+            multiple
+            onChange={onPhotos}
+          />
+          <PhotoPreviews photos={photos} onRemove={(index) => {
+            setPhotos(photos.filter((_, item) => item !== index))
+            setPhotoNote("")
+          }} />
+          {photoNote ? <p className="form-note" role="status">{photoNote}</p> : null}
+        </div>
         <p id="earn-preview" className="span-2">This report earns {preview} points.</p>
         {error ? <p id="form-error" className="span-2" role="alert">{error}</p> : null}
         <div className="span-2">
-          <button type="submit">Post report</button>
+          <button type="submit" disabled={pending}>{pending ? "Posting…" : "Post report"}</button>
         </div>
       </form>
     </section>

@@ -290,6 +290,8 @@ async function main() {
 
   await click('a[href="/post?station=8011160"]')
   await waitFor("document.querySelector('#composer')", "composer")
+  const photoInput = await evaluate("document.querySelector('#photos')?.type || ''")
+  if (photoInput !== "file") throw new Error("Composer is missing the photo picker")
   await evaluate(`(() => {
     const set = (id, value) => { document.getElementById(id).value = value }
     set("station", "8011160")

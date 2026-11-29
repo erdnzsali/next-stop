@@ -30,6 +30,10 @@ export const RULES = {
   bonusDetail: 2,
   maxPoints: 12,
   ledgerLimit: 100,
+  maxPhotos: 4,
+  maxPhotoBytes: 12 * 1024 * 1024,
+  photoEdge: 1600,
+  photoQuality: 0.82,
 }
 
 export function kindById(id: string | null): (typeof KINDS)[number] | null {
@@ -128,6 +132,10 @@ export function validateReport(
   if (state.lastPostAt && now - state.lastPostAt < RULES.cooldownMs) {
     return "Wait a few seconds before the next report."
   }
+  const photoCount = input.photoCount ?? 0
+  if (!Number.isInteger(photoCount) || photoCount < 0 || photoCount > RULES.maxPhotos) {
+    return `Add up to ${RULES.maxPhotos} photos.`
+  }
   return null
 }
 
@@ -165,6 +173,7 @@ export function addReport(
     createdAt: now,
     own: true,
     sample: false,
+    photoCount: input.photoCount ?? 0,
   }
   const next = structuredClone(state)
   next.name = name
@@ -225,6 +234,7 @@ export function materializeSeed(seed: readonly SeedReport[], now: number): Repor
     createdAt: now - item.minutesAgo * 60 * 1000,
     own: false,
     sample: true,
+    photoCount: 0,
   }))
 }
 
@@ -290,7 +300,13 @@ export function countFresh(
 }
 
 export function presentReport(report: Report, reveal: boolean): PresentedReport {
-  if (reveal || report.own) return { ...report, locked: false }
+  const photoCount = report.photoCount ?? 0
+  const shown = {
+    photoCount,
+    photos: [] as string[],
+    photoUrls: [] as string[],
+  }
+  if (reveal || report.own) return { ...report, ...shown, locked: false }
   return {
     id: report.id,
     stationId: report.stationId,
@@ -304,6 +320,7 @@ export function presentReport(report: Report, reveal: boolean): PresentedReport 
     platform: "",
     text: "",
     locked: true,
+    ...shown,
   }
 }
 
@@ -449,6 +466,9 @@ function loadReport(value: unknown): Report | null {
     createdAt: typeof value.createdAt === "number" ? value.createdAt : Date.now(),
     own: value.own !== false,
     sample: value.sample === true,
+    photoCount: typeof value.photoCount === "number"
+      ? Math.max(0, Math.min(RULES.maxPhotos, Math.trunc(value.photoCount)))
+      : 0,
   }
 }
 

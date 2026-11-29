@@ -1,6 +1,6 @@
 -- Next Stop board.
 -- Run this whole file in the Supabase SQL editor. It is safe to run again:
--- it reloads the station list, retargets sample reports, and sets an unlock to 30 minutes.
+-- it reloads the station list, retargets sample reports, adds report photos, and sets an unlock to 30 minutes.
 -- Sign-in is email and password. Leave Authentication → Providers → Email on,
 -- and turn Confirm email off, or a new account cannot enter the board.
 -- The first account becomes the admin. Later accounts are users and start with 30 points.
@@ -80,6 +80,10 @@ create table if not exists public.reactions (
   reaction text not null check (reaction in ('confirm', 'resolve')),
   primary key (user_id, report_id)
 );
+
+alter table public.reports add column if not exists photo_count integer not null default 0;
+alter table public.reports drop constraint if exists reports_photo_count_range;
+alter table public.reports add constraint reports_photo_count_range check (photo_count between 0 and 4);
 
 create index if not exists reports_station_created_idx on public.reports (station_id, created_at desc);
 create index if not exists ledger_user_at_idx on public.ledger (user_id, at desc);
@@ -276,7 +280,18 @@ begin
         'line', case when revealed.yes then report.line else '' end,
         'delayMin', case when revealed.yes then report.delay_min else null end,
         'platform', case when revealed.yes then report.platform else '' end,
-        'text', case when revealed.yes then report.body else '' end
+        'text', case when revealed.yes then report.body else '' end,
+        'photoCount', report.photo_count,
+        'photos', case
+          when revealed.yes and report.photo_count > 0 and report.user_id is not null then (
+            select coalesce(jsonb_agg(
+              report.user_id::text || '/' || report.id || '/' || (idx - 1)::text || '.jpg'
+              order by idx
+            ), '[]'::jsonb)
+            from generate_series(1, report.photo_count) as idx
+          )
+          else '[]'::jsonb
+        end
       ) order by report.created_at desc, report.id)
       from public.reports report
       cross join lateral (
@@ -293,6 +308,9 @@ begin
 end;
 $$;
 
+drop function if exists public.post_report(text, text, text, text, text, text, text);
+drop function if exists public.post_report(text, text, text, text, text, text, text, text, text);
+
 create or replace function public.post_report(
   p_station_id text,
   p_kind text,
@@ -300,7 +318,9 @@ create or replace function public.post_report(
   p_delay_min text,
   p_platform text,
   p_note text,
-  p_author_name text
+  p_author_name text,
+  p_report_id text default '',
+  p_photo_count text default '0'
 )
 returns jsonb
 language plpgsql
@@ -319,6 +339,7 @@ declare
   breakdown text[] := array['A report'];
   station_name text;
   new_id text;
+  photo_total integer := 0;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
@@ -386,9 +407,38 @@ begin
     earned := 12;
   end if;
 
-  new_id := gen_random_uuid()::text;
-  insert into public.reports (id, station_id, author, kind, line, delay_min, platform, body, user_id, sample)
-  values (new_id, p_station_id, clean_name, p_kind, clean_line, delay_value, clean_platform, clean_note, uid, false);
+  if p_photo_count is not null and btrim(p_photo_count) <> '' and btrim(p_photo_count) <> '0' then
+    if p_photo_count !~ '^[1-4]$' then
+      return jsonb_build_object('ok', false, 'error', 'Add up to 4 photos.');
+    end if;
+    photo_total := p_photo_count::integer;
+  end if;
+
+  if photo_total > 0 then
+    if coalesce(p_report_id, '') !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' then
+      return jsonb_build_object('ok', false, 'error', 'Upload the photos again.');
+    end if;
+    new_id := lower(p_report_id);
+    if exists (select 1 from public.reports where id = new_id) then
+      return jsonb_build_object('ok', false, 'error', 'Upload the photos again.');
+    end if;
+    if exists (
+      select 1
+      from generate_series(0, photo_total - 1) as idx
+      where not exists (
+        select 1 from storage.objects object
+        where object.bucket_id = 'report-photos'
+          and object.name = uid::text || '/' || new_id || '/' || idx::text || '.jpg'
+      )
+    ) then
+      return jsonb_build_object('ok', false, 'error', 'Upload the photos again.');
+    end if;
+  else
+    new_id := gen_random_uuid()::text;
+  end if;
+
+  insert into public.reports (id, station_id, author, kind, line, delay_min, platform, body, user_id, sample, photo_count)
+  values (new_id, p_station_id, clean_name, p_kind, clean_line, delay_value, clean_platform, clean_note, uid, false, photo_total);
 
   update public.profiles
   set points = points + earned,
@@ -550,6 +600,9 @@ begin
   end if;
   perform 1 from public.profiles where id = uid for update;
   delete from public.reports where user_id = uid;
+  delete from storage.objects
+  where bucket_id = 'report-photos'
+    and name like uid::text || '/%';
   delete from public.reactions where user_id = uid;
   delete from public.unlocks where user_id = uid;
   delete from public.ledger where user_id = uid;
@@ -645,7 +698,7 @@ $$;
 revoke all on function public.handle_new_user() from public, anon, authenticated;
 revoke all on function public.trim_ledger(uuid) from public, anon, authenticated;
 revoke all on function public.my_board() from public, anon, authenticated;
-revoke all on function public.post_report(text, text, text, text, text, text, text) from public, anon, authenticated;
+revoke all on function public.post_report(text, text, text, text, text, text, text, text, text) from public, anon, authenticated;
 revoke all on function public.unlock_station(text) from public, anon, authenticated;
 revoke all on function public.react_to_report(text, text) from public, anon, authenticated;
 revoke all on function public.save_name(text) from public, anon, authenticated;
@@ -655,7 +708,53 @@ revoke all on function public.list_accounts() from public, anon, authenticated;
 revoke all on function public.set_account_role(text, text) from public, anon, authenticated;
 
 grant execute on function public.my_board() to authenticated;
-grant execute on function public.post_report(text, text, text, text, text, text, text) to authenticated;
+grant execute on function public.post_report(text, text, text, text, text, text, text, text, text) to authenticated;
+
+insert into storage.buckets (id, name, "public", file_size_limit, allowed_mime_types)
+values ('report-photos', 'report-photos', false, 5242880, array['image/jpeg'])
+on conflict (id) do update
+set "public" = excluded."public",
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists report_photos_insert on storage.objects;
+drop policy if exists report_photos_read on storage.objects;
+drop policy if exists report_photos_delete on storage.objects;
+
+create policy report_photos_insert on storage.objects
+for insert to authenticated
+with check (
+  bucket_id = 'report-photos'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+  and name ~ '^[0-9a-f-]{36}/[0-9a-f-]{36}/[0-3]\.jpg$'
+);
+
+create policy report_photos_read on storage.objects
+for select to authenticated
+using (
+  bucket_id = 'report-photos'
+  and (
+    (storage.foldername(name))[1] = (select auth.uid()::text)
+    or exists (
+      select 1
+      from public.reports report
+      join public.unlocks unlock
+        on unlock.station_id = report.station_id
+       and unlock.user_id = (select auth.uid())
+       and unlock.until > now()
+      where report.photo_count > 0
+        and report.user_id::text = (storage.foldername(name))[1]
+        and report.id = (storage.foldername(name))[2]
+    )
+  )
+);
+
+create policy report_photos_delete on storage.objects
+for delete to authenticated
+using (
+  bucket_id = 'report-photos'
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
 grant execute on function public.unlock_station(text) to authenticated;
 grant execute on function public.react_to_report(text, text) to authenticated;
 grant execute on function public.save_name(text) to authenticated;

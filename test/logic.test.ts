@@ -21,6 +21,7 @@ import {
   sortStations,
   unlockStation,
 } from "../src/logic.ts"
+import { photoPaths } from "../src/photos.ts"
 import { KINDS } from "../src/types.ts"
 
 const now = 1_700_000_000_000
@@ -158,6 +159,31 @@ test("reactions pay once, only on someone else's open report", () => {
   assert.equal(repeat.state.points, 6)
 })
 
+test("photo paths stay inside a report folder", () => {
+  const path = "11111111-1111-4111-8111-111111111111/22222222-2222-4222-8222-222222222222/0.jpg"
+  assert.deepEqual(photoPaths([path, "../secret.jpg", "https://example.com/0.jpg", path.replace("/0.jpg", "/4.jpg")]), [path])
+})
+
+test("a report can carry up to four photos, and a lock hides them", () => {
+  const state = emptyState()
+  const posted = addReport(state, { ...valid, photoCount: 2 }, now, STATIONS)
+  assert.equal(posted.ok, true)
+  if (!posted.ok) return
+  assert.equal(posted.state.posts[0]?.photoCount, 2)
+  const tooMany = addReport(state, { ...valid, photoCount: 5 }, now, STATIONS)
+  assert.equal(tooMany.ok, false)
+  if (tooMany.ok) return
+  assert.match(tooMany.error, /4 photos/)
+  const sample = materializeSeed(SEED, now).find((report) => report.line === "ICE 573")
+  assert.ok(sample)
+  if (!sample) return
+  const hidden = presentReport({ ...sample, photoCount: 3 }, false)
+  assert.equal(hidden.locked, true)
+  assert.equal(hidden.photoCount, 3)
+  assert.deepEqual(hidden.photos, [])
+  assert.equal(hidden.text, "")
+})
+
 test("locked reports omit the useful fields", () => {
   const sample = materializeSeed(SEED, now).find((report) => report.line === "ICE 573")
   assert.ok(sample)
@@ -261,6 +287,7 @@ test("fresh count, relative time, rename, and storage", () => {
     createdAt: now - 1000,
     own: true,
     sample: false,
+    photoCount: 0,
   })
   assert.equal(freshReportCount(seed, state, now), 2)
   const older = state.posts[0]

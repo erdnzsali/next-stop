@@ -57,6 +57,7 @@ export type Report = {
   createdAt: number
   own: boolean
   sample: boolean
+  photoCount: number
 }
 
 export type PresentedReport = {
@@ -72,6 +73,9 @@ export type PresentedReport = {
   delayMin: number | null
   platform: string
   text: string
+  photoCount: number
+  photos: string[]
+  photoUrls: string[]
 }
 
 export type LedgerEntry = {
@@ -104,6 +108,8 @@ export type ReportInput = {
   delayMin?: string | number | null
   platform?: string
   note?: string
+  photoCount?: number
+  photos?: File[]
 }
 
 export type Failure = { ok: false; error: string; state: AppState }

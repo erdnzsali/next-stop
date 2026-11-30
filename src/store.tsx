@@ -59,7 +59,7 @@ function explain(message: string): string {
   if (/already registered|already been registered/i.test(message)) {
     return "That email already has an account. Sign in instead."
   }
-  if (/my_board|schema cache|could not find the function|PGRST202|Bucket not found|row-level security|report-photos/i.test(message)) {
+  if (/permission denied for table reports|my_board|schema cache|could not find the function|PGRST202|Bucket not found|row-level security|report-photos/i.test(message)) {
     return "Run supabase/schema.sql in the Supabase SQL editor, then refresh."
   }
   return message

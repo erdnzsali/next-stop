@@ -717,9 +717,69 @@ set "public" = excluded."public",
     file_size_limit = excluded.file_size_limit,
     allowed_mime_types = excluded.allowed_mime_types;
 
-drop policy if exists report_photos_insert on storage.objects;
-drop policy if exists report_photos_read on storage.objects;
-drop policy if exists report_photos_delete on storage.objects;
+-- Older photo policies selected public.reports inside the storage rule.
+-- The signed-in role has no grant on that table, so the upload's INSERT
+-- RETURNING failed with "permission denied for table reports".
+do $$
+declare
+  pol record;
+begin
+  for pol in
+    select policyname
+    from pg_policies
+    where schemaname = 'storage'
+      and tablename = 'objects'
+      and (
+        policyname like 'report_photos_%'
+        or coalesce(qual, '') ilike '%public.reports%'
+        or coalesce(with_check, '') ilike '%public.reports%'
+        or coalesce(qual, '') ilike '%report-photos%'
+        or coalesce(with_check, '') ilike '%report-photos%'
+      )
+  loop
+    execute format('drop policy if exists %I on storage.objects', pol.policyname);
+  end loop;
+end $$;
+
+-- plpgsql is not inlined, so this keeps the owner's rights inside the storage rule.
+-- A missing grant returns false instead of failing the uploader's own read.
+create or replace function public.can_read_report_photo(object_name text)
+returns boolean
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  allowed boolean := false;
+begin
+  select exists (
+    select 1
+    from public.reports report
+    join public.unlocks unlock
+      on unlock.station_id = report.station_id
+     and unlock.user_id = auth.uid()
+     and unlock.until > now()
+    where report.photo_count > 0
+      and report.user_id::text = split_part(object_name, '/', 1)
+      and report.id = split_part(object_name, '/', 2)
+  ) into allowed;
+  return allowed;
+exception
+  when insufficient_privilege then
+    return false;
+end;
+$$;
+
+revoke all on function public.can_read_report_photo(text) from public, anon, authenticated;
+grant execute on function public.can_read_report_photo(text) to authenticated;
+do $$
+begin
+  execute 'alter function public.can_read_report_photo(text) owner to postgres';
+exception
+  when insufficient_privilege then
+    null;
+end $$;
 
 create policy report_photos_insert on storage.objects
 for insert to authenticated
@@ -733,20 +793,14 @@ create policy report_photos_read on storage.objects
 for select to authenticated
 using (
   bucket_id = 'report-photos'
-  and (
-    (storage.foldername(name))[1] = (select auth.uid()::text)
-    or exists (
-      select 1
-      from public.reports report
-      join public.unlocks unlock
-        on unlock.station_id = report.station_id
-       and unlock.user_id = (select auth.uid())
-       and unlock.until > now()
-      where report.photo_count > 0
-        and report.user_id::text = (storage.foldername(name))[1]
-        and report.id = (storage.foldername(name))[2]
-    )
-  )
+  and (storage.foldername(name))[1] = (select auth.uid()::text)
+);
+
+create policy report_photos_read_unlocked on storage.objects
+for select to authenticated
+using (
+  bucket_id = 'report-photos'
+  and public.can_read_report_photo(name)
 );
 
 create policy report_photos_delete on storage.objects

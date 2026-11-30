@@ -21,7 +21,7 @@ import {
   scoreReport,
   summarizeFeed,
 } from "./logic.ts"
-import { photoFileError } from "./photos.ts"
+import { photoFileError, preparePhotoFile } from "./photos.ts"
 import { useStore } from "./store.tsx"
 import { ThemeButton } from "./theme.tsx"
 import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
@@ -663,10 +663,11 @@ function PostPage({ stationId }: { stationId: string }) {
   const [photos, setPhotos] = useState<File[]>([])
   const [photoNote, setPhotoNote] = useState("")
   const [pending, setPending] = useState(false)
+  const [checking, setChecking] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (pending) return
+    if (pending || checking) return
     const data = new FormData(event.currentTarget)
     const nextStation = String(data.get("station") ?? "")
     setPending(true)
@@ -684,24 +685,35 @@ function PostPage({ stationId }: { stationId: string }) {
     if (ok) router.push(`/station/${encodeURIComponent(nextStation)}`)
   }
 
-  function onPhotos(event: ChangeEvent<HTMLInputElement>) {
+  async function onPhotos(event: ChangeEvent<HTMLInputElement>) {
     const picked = [...event.target.files ?? []]
     event.target.value = ""
     const next = [...photos]
+    const accepted: File[] = []
     let problem = ""
-    for (const file of picked) {
-      if (next.length >= RULES.maxPhotos) {
-        problem = `Add up to ${RULES.maxPhotos} photos.`
-        break
+    setChecking(true)
+    setPhotoNote("")
+    try {
+      for (const file of picked) {
+        if (next.length + accepted.length >= RULES.maxPhotos) {
+          problem = `Add up to ${RULES.maxPhotos} photos.`
+          break
+        }
+        const fileProblem = photoFileError(file)
+        if (fileProblem) {
+          problem = fileProblem
+          continue
+        }
+        try {
+          accepted.push(await preparePhotoFile(file))
+        } catch (caught) {
+          problem = caught instanceof Error ? caught.message : "This photo could not be checked for faces. It was not added."
+        }
       }
-      const fileProblem = photoFileError(file)
-      if (fileProblem) {
-        problem = fileProblem
-        continue
-      }
-      next.push(file)
+    } finally {
+      setChecking(false)
     }
-    setPhotos(next)
+    setPhotos([...next, ...accepted])
     setPhotoNote(problem)
   }
 
@@ -721,7 +733,8 @@ function PostPage({ stationId }: { stationId: string }) {
       <p className="lede">
         Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
         Naming the line, and a delay or a gleis, raises it from {RULES.basePoints} to {RULES.maxPoints} points.
-        You can add up to {RULES.maxPhotos} photos. The note and the photos stay hidden until that station is open.
+        You can add up to {RULES.maxPhotos} photos. Faces are blurred on this device before a photo is uploaded.
+        The note and the photos stay hidden until that station is open.
         It is posted as {state.name}.
       </p>
       <form id="composer" className="form-grid two" onSubmit={onSubmit} onInput={onInput}>
@@ -755,25 +768,29 @@ function PostPage({ stationId }: { stationId: string }) {
         </label>
         <div className="span-2 photo-field">
           <label htmlFor="photos">Photos</label>
-          <p className="fine">Optional. JPEG, PNG, WebP, or GIF. Up to {RULES.maxPhotos}.</p>
+          <p className="fine">Optional. JPEG, PNG, WebP, or GIF. Up to {RULES.maxPhotos}. Faces are blurred before upload.</p>
           <input
             id="photos"
             name="photos"
             type="file"
             accept="image/jpeg,image/png,image/webp,image/gif"
             multiple
-            onChange={onPhotos}
+            disabled={checking || pending}
+            onChange={(event) => { void onPhotos(event) }}
           />
           <PhotoPreviews photos={photos} onRemove={(index) => {
             setPhotos(photos.filter((_, item) => item !== index))
             setPhotoNote("")
           }} />
+          {checking ? <p className="form-note" role="status">Blurring faces…</p> : null}
           {photoNote ? <p className="form-note" role="status">{photoNote}</p> : null}
         </div>
         <p id="earn-preview" className="span-2">This report earns {preview} points.</p>
         {error ? <p id="form-error" className="span-2" role="alert">{error}</p> : null}
         <div className="span-2">
-          <button type="submit" disabled={pending}>{pending ? "Posting…" : "Post report"}</button>
+          <button type="submit" disabled={pending || checking}>
+            {checking ? "Blurring faces…" : pending ? "Posting…" : "Post report"}
+          </button>
         </div>
       </form>
     </section>

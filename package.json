@@ -15,6 +15,7 @@
     "stations": "node scripts/build-stations.mjs"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "^0.10.35",
     "@supabase/supabase-js": "^2.119.2",
     "leaflet": "^1.9.4",
     "leaflet.markercluster": "^2.0.0",

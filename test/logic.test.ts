@@ -21,7 +21,7 @@ import {
   sortStations,
   unlockStation,
 } from "../src/logic.ts"
-import { photoPaths } from "../src/photos.ts"
+import { padFaceBox, photoPaths } from "../src/photos.ts"
 import { KINDS } from "../src/types.ts"
 
 const now = 1_700_000_000_000
@@ -157,6 +157,18 @@ test("reactions pay once, only on someone else's open report", () => {
   if (repeat.ok) return
   assert.match(repeat.error, /already responded/)
   assert.equal(repeat.state.points, 6)
+})
+
+test("a face box grows and stays inside the photo", () => {
+  assert.deepEqual(
+    padFaceBox({ originX: 100, originY: 80, width: 40, height: 50 }, 200, 200),
+    { originX: 84, originY: 60, width: 72, height: 90 },
+  )
+  const edge = padFaceBox({ originX: 0, originY: 0, width: 20, height: 20 }, 30, 30)
+  assert.equal(edge.originX, 0)
+  assert.equal(edge.originY, 0)
+  assert.ok(edge.originX + edge.width <= 30)
+  assert.ok(edge.originY + edge.height <= 30)
 })
 
 test("photo paths stay inside a report folder", () => {

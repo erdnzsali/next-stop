@@ -1,6 +1,6 @@
 # Next Stop
 
-A board for trains in Germany. Travelers post what they see at a station, with an optional photo, and earn points. Those points open recent reports at that station for 30 minutes. Photos stay hidden with the note until the station is open.
+A board for trains in Germany. Travelers post what they see at a station, with an optional photo, and earn points. Those points open recent reports at that station for 30 minutes. Photos stay hidden with the note until the station is open. Faces in a photo are blurred in the browser before the photo is uploaded.
 
 The map shows the Deutsche Bahn station list from [db-stations](https://github.com/derhuerst/db-stations) 5.0.2 on OpenStreetMap. Reports are shared through Supabase. Sign in with email, a password, and a username. A new account starts with 30 points. The first account is the admin and can switch later accounts between admin and user. There is no live departure feed. The notes shipped with the database are samples.
 

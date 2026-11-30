@@ -310,7 +310,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
           return false
         }
         const reportId = crypto.randomUUID()
-        const prepared = await Promise.all(files.map((file) => compressPhoto(file)))
+        const prepared: Blob[] = []
+        for (const file of files) prepared.push(await compressPhoto(file))
         for (let index = 0; index < prepared.length; index += 1) {
           const path = reportPhotoPath(user.id, reportId, index)
           const saved = await supabase.storage.from(PHOTO_BUCKET).upload(path, prepared[index], {

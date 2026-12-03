@@ -46,16 +46,17 @@ export function ThreadList({
   const [posts, setPosts] = useState<ThreadPost[]>([])
   const [pending, setPending] = useState(false)
 
-  async function toggle(id: string) {
+  function toggle(id: string) {
     if (openId === id) {
       setOpenId("")
       setPosts([])
       return
     }
-    const next = await loadThread(id)
-    if (!next) return
     setOpenId(id)
-    setPosts(next)
+    setPosts([])
+    void loadThread(id).then((next) => {
+      if (next) setPosts(next)
+    })
   }
 
   async function onReply(event: FormEvent<HTMLFormElement>) {
@@ -212,11 +213,11 @@ export function ReportTalk({ reportId }: { reportId: string }) {
   const [posts, setPosts] = useState<ThreadPost[] | null>(null)
   const [pending, setPending] = useState(false)
 
-  async function show() {
-    const next = await reportReplies(reportId)
-    if (!next) return
-    setPosts(next)
+  function show() {
     setOpen(true)
+    void reportReplies(reportId).then((next) => {
+      if (next) setPosts(next)
+    })
   }
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -241,7 +242,7 @@ export function ReportTalk({ reportId }: { reportId: string }) {
       {open ? (
         <>
           <Posts posts={posts ?? []} now={now} />
-          {(posts ?? []).length === 0 ? <p className="fine">{t("talk.empty")}</p> : null}
+          {posts && posts.length === 0 ? <p className="fine">{t("talk.empty")}</p> : null}
           <form className="talk-form" onSubmit={onSubmit}>
             <label>
               {t("talk.reply")}

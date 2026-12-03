@@ -15,6 +15,7 @@ export function readTheme(): ThemeName {
 export function applyTheme(theme: ThemeName) {
   document.documentElement.dataset.theme = theme
   localStorage.setItem(STORAGE_KEY, theme)
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", theme === "dark" ? "#121614" : "#dcd9d0")
   window.dispatchEvent(new Event("themechange"))
 }
 

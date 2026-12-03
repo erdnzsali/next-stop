@@ -7,7 +7,7 @@ import "../src/styles.css"
 
 export const metadata: Metadata = {
   title: "Next Stop",
-  description: "Post what you see on trains in Germany. Earn points, then spend them to read recent station reports.",
+  description: "Post what you see on trains in Germany. Earn points for useful notes, and spend them on a discount.",
   icons: { icon: "/favicon.svg" },
 }
 
@@ -17,7 +17,7 @@ export const viewport: Viewport = {
   initialScale: 1,
 }
 
-const themeBoot = `(function(){try{var t=localStorage.getItem("theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.dataset.theme=t}catch(e){}})()`
+const themeBoot = `(function(){try{var t=localStorage.getItem("theme");if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light"}document.documentElement.dataset.theme=t;var l=localStorage.getItem("lang");if(l!=="de"&&l!=="en"){l=(navigator.language||"").toLowerCase().indexOf("de")===0?"de":"en"}document.documentElement.lang=l;document.documentElement.dataset.lang=l}catch(e){}})()`
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (

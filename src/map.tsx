@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import * as L from "leaflet"
 import { MarkerClusterGroup } from "leaflet.markercluster"
+import { useI18n } from "./i18n.tsx"
 import type { Station } from "./types.ts"
 import type { ThemeName } from "./theme.tsx"
 
@@ -59,6 +60,7 @@ export function StationMap({
   fit: boolean
 }) {
   const router = useRouter()
+  const { t } = useI18n()
   const hostRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<L.Map | null>(null)
   const tilesRef = useRef<L.LayerGroup | null>(null)
@@ -159,7 +161,7 @@ export function StationMap({
       className="map-frame"
       data-map="stations"
       role="region"
-      aria-label="Map of train stations in Germany"
+      aria-label={t("map.label")}
     />
   )
 }

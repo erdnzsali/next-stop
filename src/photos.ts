@@ -115,7 +115,7 @@ async function blurFaces(canvas: HTMLCanvasElement, context: CanvasRenderingCont
   }
 }
 
-export async function compressPhoto(file: Blob): Promise<Blob> {
+export async function compressPhoto(file: Blob, options?: { blur?: boolean }): Promise<Blob> {
   if (readyPhotos.has(file)) return file
   const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" })
   try {
@@ -130,7 +130,7 @@ export async function compressPhoto(file: Blob): Promise<Blob> {
     context.fillStyle = "#ffffff"
     context.fillRect(0, 0, width, height)
     context.drawImage(bitmap, 0, 0, width, height)
-    await blurFaces(canvas, context)
+    if (options?.blur !== false) await blurFaces(canvas, context)
     const blob = await new Promise<Blob | null>((resolve) => {
       canvas.toBlob(resolve, "image/jpeg", RULES.photoQuality)
     })
@@ -143,8 +143,8 @@ export async function compressPhoto(file: Blob): Promise<Blob> {
   }
 }
 
-export async function preparePhotoFile(file: File): Promise<File> {
-  const blob = await compressPhoto(file)
+export async function preparePhotoFile(file: File, options?: { blur?: boolean }): Promise<File> {
+  const blob = await compressPhoto(file, options)
   const prepared = new File([blob], "report.jpg", { type: "image/jpeg" })
   readyPhotos.add(prepared)
   return prepared

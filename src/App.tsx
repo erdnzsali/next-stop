@@ -6,25 +6,24 @@ import { useRouter } from "next/navigation"
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react"
 import { BERLIN_HBF, SEEDED_STATION_IDS, STATIONS } from "./data.ts"
 import type { Route } from "./hash.ts"
+import { formatAgo, LangButton, localizeLedger, localizeMessage, useI18n } from "./i18n.tsx"
 import {
   RULES,
   STARTING_POINTS,
-  UNLOCK_MINUTES,
-  activeUnlocks,
   countFresh,
   feedForStation,
   filterStations,
   formatClock,
-  kindById,
   listStations,
-  relativeTime,
   scoreReport,
   summarizeFeed,
 } from "./logic.ts"
 import { photoFileError, preparePhotoFile } from "./photos.ts"
+import { OFFERS, levelFor, nextLevel } from "./points.ts"
 import { useStore } from "./store.tsx"
+import { ReportTalk, StationPlaces, StationTalk, TrainBoard, MessagesBoard } from "./talk.tsx"
 import { ThemeButton } from "./theme.tsx"
-import { KINDS, type PresentedReport, type Reaction, type Station, type StationFilter } from "./types.ts"
+import { KINDS, type PresentedReport, type Reaction, type Station, type StoredReaction } from "./types.ts"
 
 const StationMap = dynamic(
   () => import("./map.tsx").then((mod) => mod.StationMap),
@@ -51,27 +50,44 @@ function factLine(card: PresentedReport): string {
 function routeKey(route: Route): string {
   if (route.name === "station") return `station:${route.id}`
   if (route.name === "post") return `post:${route.stationId}`
+  if (route.name === "messages") return `messages:${route.to}`
+  if (route.name === "train") return `train:${route.line}:${route.stationId}`
   return route.name
 }
 
-function pageTitle(route: Route): string {
-  if (route.name === "station") {
-    const station = STATIONS.find((item) => item.id === route.id)
-    return station ? `${station.name} · Next Stop` : "Unknown station · Next Stop"
-  }
-  if (route.name === "post") return "Post a report · Next Stop"
-  if (route.name === "wallet") return "Your account · Next Stop"
-  if (route.name === "admin") return "Accounts · Next Stop"
-  return "Next Stop"
+function euro(cents: number, lang: "en" | "de"): string {
+  return new Intl.NumberFormat(lang === "de" ? "de-DE" : "en-GB", {
+    style: "currency",
+    currency: "EUR",
+  }).format(cents / 100)
+}
+
+function CornerTools() {
+  return (
+    <>
+      <LangButton floating />
+      <ThemeButton floating />
+    </>
+  )
 }
 
 export function App({ route }: { route: Route }) {
   const { toast, clearError, ready, phase, bootError, state } = useStore()
+  const { t, lang } = useI18n()
   const key = routeKey(route)
 
   useEffect(() => {
-    document.title = pageTitle(route)
-  }, [route])
+    let title = "Next Stop"
+    if (route.name === "station") {
+      const station = STATIONS.find((item) => item.id === route.id)
+      title = station ? `${station.name} · Next Stop` : t("footer.unknown")
+    } else if (route.name === "post") title = t("post.page")
+    else if (route.name === "wallet") title = t("wallet.page")
+    else if (route.name === "admin") title = t("admin.page")
+    else if (route.name === "messages") title = t("messages.page")
+    else if (route.name === "train") title = t("train.page", { line: route.line || "Train" })
+    document.title = title
+  }, [route, t])
 
   useEffect(() => {
     clearError()
@@ -80,11 +96,11 @@ export function App({ route }: { route: Route }) {
   if (bootError) {
     return (
       <>
-        <ThemeButton floating />
+        <CornerTools />
         <main id="main" className="sheet wrap">
-          <p className="eyebrow">Trains in Germany</p>
+          <p className="eyebrow">{t("brand.tag")}</p>
           <h1>Next Stop</h1>
-          <p role="alert">{bootError}</p>
+          <p role="alert">{localizeMessage(lang, bootError)}</p>
         </main>
       </>
     )
@@ -93,11 +109,11 @@ export function App({ route }: { route: Route }) {
   if (!ready) {
     return phase === "auth" ? <AuthScreen /> : (
       <>
-        <ThemeButton floating />
+        <CornerTools />
         <main id="main" className="sheet wrap">
-          <p className="eyebrow">Trains in Germany</p>
+          <p className="eyebrow">{t("brand.tag")}</p>
           <h1>Next Stop</h1>
-          <p>Opening the board…</p>
+          <p>{t("auth.opening")}</p>
         </main>
       </>
     )
@@ -107,7 +123,7 @@ export function App({ route }: { route: Route }) {
 
   return (
     <>
-      <a className="skip" href="#main">Skip to content</a>
+      <a className="skip" href="#main">{t("nav.skip")}</a>
       <Header route={route} />
       <main id="main">
         {route.name === "home" ? <HomePage /> : null}
@@ -115,11 +131,10 @@ export function App({ route }: { route: Route }) {
         {route.name === "post" ? <PostPage key={route.stationId || "none"} stationId={route.stationId} /> : null}
         {route.name === "wallet" ? <WalletPage /> : null}
         {route.name === "admin" ? <AdminPage /> : null}
+        {route.name === "messages" ? <MessagesBoard to={route.to} /> : null}
+        {route.name === "train" ? <TrainBoard line={route.line} stationId={route.stationId} /> : null}
       </main>
-      <footer className="wrap colophon">
-        Sample notes are fiction, not live departures. Reports you post are shared.
-        Points and open stations stay with your account. This board lists trains only.
-      </footer>
+      <footer className="wrap colophon">{t("footer")}</footer>
       <div id="toast" role="status" hidden={!toast}>{toast}</div>
     </>
   )
@@ -127,7 +142,9 @@ export function App({ route }: { route: Route }) {
 
 function Header({ route }: { route: Route }) {
   const { state, signOut } = useStore()
+  const { t } = useI18n()
   const board = route.name === "home" || route.name === "station"
+  const level = levelFor(state.standing)
   return (
     <header className="canopy">
       <div className="wrap canopy-inner">
@@ -135,27 +152,29 @@ function Header({ route }: { route: Route }) {
           <span className="brand-mark" aria-hidden="true" />
           <span>
             <strong>Next Stop</strong>
-            <small>Trains in Germany</small>
+            <small>{t("brand.tag")}</small>
           </span>
         </Link>
         <nav>
-          <Link href="/" aria-current={board ? "page" : undefined}>Board</Link>
-          <Link href="/post" aria-current={route.name === "post" ? "page" : undefined}>Post</Link>
-          <Link href="/wallet" aria-current={route.name === "wallet" ? "page" : undefined}>Wallet</Link>
+          <Link href="/" aria-current={board ? "page" : undefined}>{t("nav.board")}</Link>
+          <Link href="/post" aria-current={route.name === "post" ? "page" : undefined}>{t("nav.post")}</Link>
+          <Link href="/messages" aria-current={route.name === "messages" ? "page" : undefined}>{t("nav.messages")}</Link>
+          <Link href="/wallet" aria-current={route.name === "wallet" ? "page" : undefined}>{t("nav.wallet")}</Link>
           {state.role === "admin" ? (
-            <Link href="/admin" aria-current={route.name === "admin" ? "page" : undefined}>Admin</Link>
+            <Link href="/admin" aria-current={route.name === "admin" ? "page" : undefined}>{t("nav.admin")}</Link>
           ) : null}
         </nav>
         <div className="who">
           <span>{state.name}</span>
-          <small>{state.role === "admin" ? "Admin" : "User"}</small>
+          <small>{state.role === "admin" ? t("role.admin") : t("role.user")}</small>
+          <LangButton />
           <ThemeButton />
           <button type="button" className="ghost" data-action="sign-out" onClick={() => void signOut()}>
-            Sign out
+            {t("signOut")}
           </button>
         </div>
-        <Link className="ticket" id="balance" href="/wallet" data-points={state.points}>
-          <span>Points</span>
+        <Link className="ticket" id="balance" href="/wallet" data-points={state.points} data-standing={state.standing}>
+          <span>{t(`level.${level.id}`)}</span>
           <strong>{state.points}</strong>
         </Link>
       </div>
@@ -165,6 +184,7 @@ function Header({ route }: { route: Route }) {
 
 function AuthScreen() {
   const { error, signIn, signUp } = useStore()
+  const { lang, t } = useI18n()
   const [mode, setMode] = useState<"in" | "up">("up")
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
@@ -181,42 +201,40 @@ function AuthScreen() {
 
   return (
     <>
-      <ThemeButton floating />
+      <CornerTools />
       <main id="main" className="sheet wrap auth-card">
-      <p className="eyebrow">Trains in Germany</p>
-      <h1>{mode === "up" ? "Create an account" : "Sign in"}</h1>
-      <p className="lede">
-        {mode === "up"
-          ? `A new account starts with ${STARTING_POINTS} points. The first account is the admin.`
-          : "Use the email and password for your account."}
-      </p>
-      <form id="auth-form" className="form-grid" onSubmit={onSubmit}>
-        <label>
-          Email
-          <input id="email" name="email" type="email" autoComplete="email" required />
-        </label>
-        <label>
-          Password
-          <input id="password" name="password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} required />
-        </label>
-        {mode === "up" ? (
+        <p className="eyebrow">{t("brand.tag")}</p>
+        <h1>{mode === "up" ? t("auth.create") : t("auth.signIn")}</h1>
+        <p className="lede">
+          {mode === "up" ? t("auth.ledeUp", { n: STARTING_POINTS }) : t("auth.ledeIn")}
+        </p>
+        <form id="auth-form" className="form-grid" onSubmit={onSubmit}>
           <label>
-            Username
-            <input id="username" name="username" autoComplete="username" maxLength={20} required />
+            {t("auth.email")}
+            <input id="email" name="email" type="email" autoComplete="email" required />
           </label>
-        ) : null}
-        {error ? <p id="form-error" role="alert">{error}</p> : null}
-        <button type="submit">{mode === "up" ? "Create account" : "Sign in"}</button>
-      </form>
-      {mode === "up" ? (
-        <button type="button" className="secondary" data-action="show-sign-in" onClick={() => setMode("in")}>
-          I already have an account
-        </button>
-      ) : (
-        <button type="button" className="secondary" data-action="show-sign-up" onClick={() => setMode("up")}>
-          Create an account
-        </button>
-      )}
+          <label>
+            {t("auth.password")}
+            <input id="password" name="password" type="password" autoComplete={mode === "up" ? "new-password" : "current-password"} required />
+          </label>
+          {mode === "up" ? (
+            <label>
+              {t("auth.username")}
+              <input id="username" name="username" autoComplete="username" maxLength={20} required />
+            </label>
+          ) : null}
+          {error ? <p id="form-error" role="alert">{localizeMessage(lang, error)}</p> : null}
+          <button type="submit">{mode === "up" ? t("auth.submitUp") : t("auth.submitIn")}</button>
+        </form>
+        {mode === "up" ? (
+          <button type="button" className="secondary" data-action="show-sign-in" onClick={() => setMode("in")}>
+            {t("auth.have")}
+          </button>
+        ) : (
+          <button type="button" className="secondary" data-action="show-sign-up" onClick={() => setMode("up")}>
+            {t("auth.need")}
+          </button>
+        )}
       </main>
     </>
   )
@@ -224,6 +242,7 @@ function AuthScreen() {
 
 function UsernameScreen() {
   const { error, saveName, signOut } = useStore()
+  const { lang, t } = useI18n()
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -233,128 +252,91 @@ function UsernameScreen() {
 
   return (
     <>
-      <ThemeButton floating />
+      <CornerTools />
       <main id="main" className="sheet wrap auth-card">
-      <p className="eyebrow">Trains in Germany</p>
-      <h1>Choose a username</h1>
-      <p className="lede">This name appears on the reports you post. Use 3 to 20 letters, numbers, or underscores.</p>
-      <form id="username-form" className="form-grid" onSubmit={onSubmit}>
-        <label>
-          Username
-          <input id="username" name="username" autoComplete="username" maxLength={20} required />
-        </label>
-        {error ? <p role="alert">{error}</p> : null}
-        <button type="submit">Save username</button>
-      </form>
-      <button type="button" className="secondary" data-action="sign-out" onClick={() => void signOut()}>
-        Sign out
-      </button>
+        <p className="eyebrow">{t("brand.tag")}</p>
+        <h1>{t("username.title")}</h1>
+        <p className="lede">{t("username.lede")}</p>
+        <form id="username-form" className="form-grid" onSubmit={onSubmit}>
+          <label>
+            {t("auth.username")}
+            <input id="username" name="username" autoComplete="username" maxLength={20} required />
+          </label>
+          {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
+          <button type="submit">{t("username.save")}</button>
+        </form>
+        <button type="button" className="secondary" data-action="sign-out" onClick={() => void signOut()}>
+          {t("signOut")}
+        </button>
       </main>
     </>
   )
 }
 
 function HomePage() {
-  const { state, feed, now } = useStore()
+  const { feed, now } = useStore()
+  const { lang, t } = useI18n()
   const [query, setQuery] = useState("")
-  const [filter, setFilter] = useState<StationFilter>("all")
-  const openKey = Object.entries(state.unlocks)
-    .filter((entry): entry is [string, number] => typeof entry[1] === "number" && entry[1] > now)
-    .map(([id]) => id)
-    .sort()
-    .join(",")
-  const narrowed = query.trim().length > 0 || filter === "open"
+  const narrowed = query.trim().length > 0
   const listed = useMemo(
-    () => listStations(STATIONS, {
-      query,
-      filter,
-      isOpen: (id) => openKey.split(",").includes(id),
-      pinned: SEEDED_STATION_IDS,
-    }),
-    [query, filter, openKey],
+    () => listStations(STATIONS, { query, pinned: SEEDED_STATION_IDS }),
+    [query],
   )
   const mapped = useMemo(
-    () => (narrowed
-      ? filterStations(STATIONS, {
-          query,
-          filter,
-          isOpen: (id) => openKey.split(",").includes(id),
-        })
-      : STATIONS),
-    [narrowed, query, filter, openKey],
+    () => (narrowed ? filterStations(STATIONS, { query }) : STATIONS),
+    [narrowed, query],
   )
-  const openCount = activeUnlocks(state, now).length
 
   return (
     <div className="wrap">
       <div className="intro">
         <div>
-          <p className="eyebrow">Trains in Germany</p>
-          <h1>See what changed at the station.</h1>
-          <p className="lede">
-            People on the train post delays, platforms, and crowds. A report earns points.
-            Points open that station's recent notes for {UNLOCK_MINUTES} minutes.
-          </p>
+          <p className="eyebrow">{t("brand.tag")}</p>
+          <h1>{t("home.title")}</h1>
+          <p className="lede">{t("home.lede")}</p>
         </div>
       </div>
       <ol className="steps">
         <li>
-          <b>Open a station</b>
-          <span>Spend {RULES.unlockCost} points to read its reports for {UNLOCK_MINUTES} minutes.</span>
+          <b>{t("home.step1.title")}</b>
+          <span>{t("home.step1.body")}</span>
         </li>
         <li>
-          <b>Post what you saw</b>
-          <span>A report earns {RULES.basePoints} points, {RULES.maxPoints} with a line and a gleis or a delay.</span>
+          <b>{t("home.step2.title")}</b>
+          <span>{t("home.step2.body", { base: RULES.basePoints, max: RULES.maxPoints })}</span>
         </li>
         <li>
-          <b>Spend them here</b>
-          <span>One full report is enough to open one station.</span>
+          <b>{t("home.step3.title")}</b>
+          <span>{t("home.step3.body")}</span>
         </li>
       </ol>
-      <p className="stats">
-        {countFresh(feed, now)} reports in the last 90 minutes · {openCount} open on this browser
-      </p>
+      <p className="stats">{t("home.stats", { n: countFresh(feed, now) })}</p>
       <div className="home-grid">
         <div className="board-wrap">
-          <StationMap stations={mapped} openKey={openKey} fit={narrowed} />
-          <p className="fine">
-            {STATIONS.length.toLocaleString("en-GB")} stations from Deutsche Bahn open data.
-            The green ring is a station you have open.
-          </p>
+          <StationMap stations={mapped} openKey="" fit={narrowed} />
+          <p className="fine">{t("home.fine", { n: STATIONS.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })}</p>
         </div>
         <div className="list-panel">
           <div className="list-tools">
             <label className="search-label">
-              <span className="sr">Search stations</span>
+              <span className="sr">{t("home.search")}</span>
               <input
                 id="search"
                 type="search"
-                placeholder="Search a station, city, or code"
+                placeholder={t("home.searchPh")}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
-            <div className="filters">
-              <button type="button" data-filter="all" aria-pressed={filter === "all"} onClick={() => setFilter("all")}>
-                All
-              </button>
-              <button type="button" data-filter="open" aria-pressed={filter === "open"} onClick={() => setFilter("open")}>
-                Open
-              </button>
-            </div>
           </div>
           <p className="list-hint">
             {narrowed
-              ? `${mapped.length.toLocaleString("en-GB")} on the map`
-              : `${STATIONS.length.toLocaleString("en-GB")} stations on the map. Search to find any stop.`}
+              ? t("home.onMap", { n: mapped.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })
+              : t("home.mapHint", { n: STATIONS.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })}
           </p>
           {listed.length === 0 ? (
-            <p className="empty">
-              {filter === "open" && !query.trim()
-                ? "No stations are open on this browser yet."
-                : "No stations match that search."}
-            </p>
+            <p className="empty">{t("home.emptySearch")}</p>
           ) : listed.map((station) => {
-            const summary = summarizeFeed(station.id, feed, state, now)
+            const summary = summarizeFeed(station.id, feed, { unlocks: {} } as never, now)
             return (
               <Link key={station.id} className="station-row" href={`/station/${station.id}`} data-station={station.id}>
                 <span className="row-main">
@@ -363,11 +345,9 @@ function HomePage() {
                 </span>
                 <span className="meta">
                   {station.city}
-                  {summary.newestAt ? ` · ${relativeTime(summary.newestAt, now)}` : ""}
+                  {summary.newestAt ? ` · ${formatAgo(summary.newestAt, now, lang)}` : ""}
                 </span>
-                <span className={summary.open ? "status open" : "status"}>
-                  {summary.open ? "Open" : `${summary.total} reports`}
-                </span>
+                <span className="status">{t("home.reports", { n: summary.total })}</span>
               </Link>
             )
           })}
@@ -384,80 +364,54 @@ function StationPage({ id }: { id: string }) {
 }
 
 function UnknownStation() {
+  const { t } = useI18n()
   return (
     <section className="sheet wrap">
-      <p className="crumb"><Link href="/">All stations</Link></p>
-      <h1>Unknown station</h1>
-      <p>That stop is not on this train board.</p>
-      <p><Link className="button" href="/">Back to the board</Link></p>
+      <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
+      <h1>{t("station.unknown")}</h1>
+      <p>{t("station.unknownBody")}</p>
+      <p><Link className="button" href="/">{t("station.backButton")}</Link></p>
     </section>
   )
 }
 
 function StationBoard({ stationId }: { stationId: string }) {
   const station = STATIONS.find((item) => item.id === stationId)
-  const { state, feed, now, error, openStation, respond } = useStore()
-  const [confirming, setConfirming] = useState(false)
+  const { state, feed, now, error, respond } = useStore()
+  const { lang, t } = useI18n()
   if (!station) return <UnknownStation />
 
-  const summary = summarizeFeed(station.id, feed, state, now)
-  const open = summary.open
   const cards = feedForStation(station.id, feed)
-  const until = state.unlocks[station.id]
-  const canAfford = state.points >= RULES.unlockCost
+  const lines = [...new Set(cards.map((card) => card.line.trim()).filter((line) => line.length >= 2))]
 
   return (
-    <section className="sheet wrap">
+    <section className="sheet wrap station-sheet">
       <div className="station-head">
         <div>
-          <p className="crumb"><Link href="/">All stations</Link></p>
+          <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
           <p className="code">{station.code}</p>
           <h1>{station.name}</h1>
           <p className="meta">{station.city}</p>
         </div>
-        <Link className="button" href={`/post?station=${station.id}`}>Post what you saw</Link>
+        <Link className="button" href={`/post?station=${station.id}`}>{t("station.post")}</Link>
       </div>
-      {!open && summary.others > 0 ? (
-        <div className="unlock-bar">
-          <p>
-            {summary.others} {summary.others === 1 ? "report" : "reports"} on this board.
-            Sample notes are not live departures. You have {state.points} {state.points === 1 ? "point" : "points"}.
-          </p>
-          {confirming ? (
-            <div className="actions">
-              <button
-                type="button"
-                data-action="spend"
-                onClick={() => {
-                  void openStation(station.id).then((ok) => {
-                    if (ok) setConfirming(false)
-                  })
-                }}
-              >
-                Spend {RULES.unlockCost} points
-              </button>
-              <button type="button" className="secondary" data-action="cancel-unlock" onClick={() => setConfirming(false)}>
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              data-action="ask-unlock"
-              disabled={!canAfford}
-              onClick={() => setConfirming(true)}
-            >
-              Open for {RULES.unlockCost} points
-            </button>
-          )}
-          {error ? <p role="alert">{error}</p> : null}
-        </div>
+      {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
+      <StationPlaces lat={station.lat} lon={station.lon} />
+      {lines.length > 0 ? (
+        <section className="train-links">
+          <h2>{t("station.trains")}</h2>
+          <div className="filters">
+            {lines.map((line) => (
+              <Link key={line} href={`/train?line=${encodeURIComponent(line)}&station=${encodeURIComponent(station.id)}`}>
+                {t("station.trainLink", { line })}
+              </Link>
+            ))}
+          </div>
+        </section>
       ) : null}
-      {open && typeof until === "number" ? (
-        <p className="fine">Open until {formatClock(until)}. Sample notes are not live departures.</p>
-      ) : null}
+      <StationTalk stationId={station.id} />
       <div id="feed" className="feed">
-        {cards.length === 0 ? <p className="empty">No reports on this station yet.</p> : null}
+        {cards.length === 0 ? <p className="empty">{t("station.empty")}</p> : null}
         {cards.map((card) => (
           <FeedCard
             key={card.id}
@@ -472,6 +426,14 @@ function StationBoard({ stationId }: { stationId: string }) {
   )
 }
 
+function voteCopy(reaction: StoredReaction | undefined, t: (key: string) => string): string | null {
+  if (reaction === "useful") return t("vote.youUseful")
+  if (reaction === "misleading") return t("vote.youMisleading")
+  if (reaction === "confirm") return t("vote.youConfirm")
+  if (reaction === "resolve") return t("vote.youResolve")
+  return null
+}
+
 function FeedCard({
   card,
   now,
@@ -480,14 +442,15 @@ function FeedCard({
 }: {
   card: PresentedReport
   now: number
-  reaction: Reaction | undefined
+  reaction: StoredReaction | undefined
   onReact: (reaction: Reaction) => void
 }) {
+  const { lang, t } = useI18n()
   const facts = card.locked ? "" : factLine(card)
-  const kind = card.locked ? null : kindById(card.kind)
+  const voted = voteCopy(reaction, t)
   return (
     <article
-      className={`card${card.own ? " own" : ""}${reaction === "resolve" ? " resolved" : ""}`}
+      className={`card${card.own ? " own" : ""}${reaction === "misleading" || reaction === "resolve" ? " resolved" : ""}`}
       data-locked={card.locked ? "true" : "false"}
       data-own={card.own ? "true" : "false"}
       data-sample={card.sample ? "true" : "false"}
@@ -495,40 +458,35 @@ function FeedCard({
       <header>
         <span className="avatar" aria-hidden="true">{initials(card.author)}</span>
         <span className="author">{card.author}</span>
-        {kind ? <span className={`pill kind-${kind.id}`}>{kind.label}</span> : null}
-        {card.sample ? <span className="pill">Sample</span> : null}
-        {card.own ? <span className="pill own">Yours</span> : null}
-        <time dateTime={new Date(card.createdAt).toISOString()}>{relativeTime(card.createdAt, now)}</time>
+        {card.kind ? <span className={`pill kind-${card.kind}`}>{t(`kind.${card.kind}`)}</span> : null}
+        {card.sample ? <span className="pill">{t("card.sample")}</span> : null}
+        {card.own ? <span className="pill own">{t("card.yours")}</span> : null}
+        <time dateTime={new Date(card.createdAt).toISOString()}>{formatAgo(card.createdAt, now, lang)}</time>
       </header>
       {card.locked ? (
-        <>
-          {card.photoCount > 0 ? (
-            <p className="photo-hidden">
-              {card.photoCount === 1 ? "1 photo" : `${card.photoCount} photos`} hidden
-            </p>
-          ) : null}
-          <div className="redacted" aria-hidden="true"><span /><span /><span /></div>
-          <p className="lock-note">The line, the gleis, the note, and any photos stay hidden until you open this station.</p>
-        </>
+        <p className="lock-note">{t("card.photoUnavailable")}</p>
       ) : (
         <>
           <ReportPhotos urls={card.photoUrls} count={card.photoCount} />
           {facts ? <p className="facts">{facts}</p> : null}
           <p className="body">{card.text}</p>
-          {card.own ? null : reaction === "confirm" ? (
-            <p className="response">You confirmed this.</p>
-          ) : reaction === "resolve" ? (
-            <p className="response">You marked this resolved.</p>
+          <p className="fine">{t("vote.counts", { useful: card.usefulCount, misleading: card.misleadingCount })}</p>
+          {card.own ? null : voted ? (
+            <p className="response">{voted}</p>
           ) : (
             <div className="actions">
-              <button type="button" data-action="react" data-reaction="confirm" onClick={() => onReact("confirm")}>
-                Confirm · +2
+              <button type="button" data-action="react" data-reaction="useful" onClick={() => onReact("useful")}>
+                {t("vote.useful")} · +1
               </button>
-              <button type="button" className="secondary" data-action="react" data-reaction="resolve" onClick={() => onReact("resolve")}>
-                Resolved · +1
+              <button type="button" className="secondary" data-action="react" data-reaction="misleading" onClick={() => onReact("misleading")}>
+                {t("vote.misleading")}
               </button>
             </div>
           )}
+          {!card.own && !card.sample ? (
+            <p><Link href={`/messages?to=${encodeURIComponent(card.author)}`}>{t("card.message")} {card.author}</Link></p>
+          ) : null}
+          <ReportTalk reportId={card.id} />
         </>
       )}
     </article>
@@ -536,6 +494,7 @@ function FeedCard({
 }
 
 function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState<number | null>(null)
   const dialog = useRef<HTMLDialogElement>(null)
 
@@ -550,19 +509,14 @@ function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
   }, [open])
 
   if (count === 0) return null
-  if (urls.length === 0) return <p className="photo-hidden">Photo unavailable</p>
+  if (urls.length === 0) return <p className="photo-hidden">{t("card.photoUnavailable")}</p>
 
   return (
     <>
       <div className={`photo-grid count-${Math.min(urls.length, 4)}`}>
         {urls.map((url, index) => (
-          <button
-            key={url}
-            type="button"
-            className="photo-tile"
-            onClick={() => setOpen(index)}
-          >
-            <img src={url} alt={`Photo ${index + 1} of ${urls.length} from this report`} />
+          <button key={url} type="button" className="photo-tile" onClick={() => setOpen(index)}>
+            <img src={url} alt={t("card.photo", { n: index + 1, total: urls.length })} />
           </button>
         ))}
       </div>
@@ -575,10 +529,10 @@ function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
         }}
       >
         {open != null && urls[open] ? (
-          <img src={urls[open]} alt={`Photo ${open + 1} of ${urls.length} from this report`} />
+          <img src={urls[open]} alt={t("card.photo", { n: open + 1, total: urls.length })} />
         ) : null}
         <form method="dialog">
-          <button type="submit" className="secondary">Close</button>
+          <button type="submit" className="secondary">{t("card.close")}</button>
         </form>
       </dialog>
     </>
@@ -586,6 +540,7 @@ function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
 }
 
 function PhotoPreviews({ photos, onRemove }: { photos: File[]; onRemove: (index: number) => void }) {
+  const { t } = useI18n()
   const urls = useMemo(() => photos.map((file) => URL.createObjectURL(file)), [photos])
   useEffect(() => () => {
     for (const url of urls) URL.revokeObjectURL(url)
@@ -596,8 +551,8 @@ function PhotoPreviews({ photos, onRemove }: { photos: File[]; onRemove: (index:
       {photos.map((file, index) => (
         <figure key={`${file.name}-${file.lastModified}-${index}`} className="photo-preview">
           <img src={urls[index]} alt="" />
-          <button type="button" className="secondary" aria-label={`Remove photo ${index + 1}`} onClick={() => onRemove(index)}>
-            Remove
+          <button type="button" className="secondary" aria-label={t("card.remove", { n: index + 1 })} onClick={() => onRemove(index)}>
+            {t("card.close")}
           </button>
         </figure>
       ))}
@@ -657,6 +612,7 @@ function StationPicker({ defaultId }: { defaultId: string }) {
 function PostPage({ stationId }: { stationId: string }) {
   const router = useRouter()
   const { state, error, postReport } = useStore()
+  const { lang, t } = useI18n()
   const known = STATIONS.some((station) => station.id === stationId)
   const selected = known ? stationId : BERLIN_HBF
   const [preview, setPreview] = useState(RULES.basePoints)
@@ -664,6 +620,8 @@ function PostPage({ stationId }: { stationId: string }) {
   const [photoNote, setPhotoNote] = useState("")
   const [pending, setPending] = useState(false)
   const [checking, setChecking] = useState(false)
+  const [blurFaces, setBlurFaces] = useState(true)
+  const [blurAsk, setBlurAsk] = useState(false)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -705,7 +663,7 @@ function PostPage({ stationId }: { stationId: string }) {
           continue
         }
         try {
-          accepted.push(await preparePhotoFile(file))
+          accepted.push(await preparePhotoFile(file, { blur: blurFaces }))
         } catch (caught) {
           problem = caught instanceof Error ? caught.message : "This photo could not be checked for faces. It was not added."
         }
@@ -726,49 +684,84 @@ function PostPage({ stationId }: { stationId: string }) {
     }).points)
   }
 
+  const busyLabel = checking ? (blurFaces ? t("post.blurWorking") : t("post.preparing")) : pending ? t("post.posting") : t("post.submit")
+
   return (
     <section className="sheet wrap">
-      <p className="crumb"><Link href="/">All stations</Link></p>
-      <h1>Post a report</h1>
+      <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
+      <h1>{t("post.title")}</h1>
       <p className="lede">
-        Say what you can see from the platform. A note needs at least {RULES.minNote} characters.
-        Naming the line, and a delay or a gleis, raises it from {RULES.basePoints} to {RULES.maxPoints} points.
-        You can add up to {RULES.maxPhotos} photos. Faces are blurred on this device before a photo is uploaded.
-        The note and the photos stay hidden until that station is open.
-        It is posted as {state.name}.
+        {t("post.lede", {
+          min: RULES.minNote,
+          base: RULES.basePoints,
+          max: RULES.maxPoints,
+          photos: RULES.maxPhotos,
+          name: state.name,
+        })}
       </p>
       <form id="composer" className="form-grid two" onSubmit={onSubmit} onInput={onInput}>
         <label>
-          Station
+          {t("post.station")}
           <StationPicker defaultId={selected} />
         </label>
         <label>
-          What you saw
+          {t("post.saw")}
           <select id="kind" name="kind" defaultValue="delay">
             {KINDS.map((kind) => (
-              <option key={kind.id} value={kind.id}>{kind.label}</option>
+              <option key={kind.id} value={kind.id}>{t(`kind.${kind.id}`)}</option>
             ))}
           </select>
         </label>
         <label>
-          Line
+          {t("post.line")}
           <input id="line" name="line" defaultValue="" maxLength={24} placeholder="ICE 100" />
         </label>
         <label>
-          Delay minutes
+          {t("post.delay")}
           <input id="delay" name="delay" defaultValue="" inputMode="numeric" placeholder="0" />
         </label>
         <label>
-          Platform
+          {t("post.platform")}
           <input id="platform" name="platform" defaultValue="" maxLength={12} placeholder="12" />
         </label>
         <label className="span-2">
-          Note
+          {t("post.note")}
           <textarea id="note" name="note" defaultValue="" maxLength={RULES.maxNote} />
         </label>
         <div className="span-2 photo-field">
-          <label htmlFor="photos">Photos</label>
-          <p className="fine">Optional. JPEG, PNG, WebP, or GIF. Up to {RULES.maxPhotos}. Faces are blurred before upload.</p>
+          <label htmlFor="photos">{t("post.photos")}</label>
+          <p className="fine">{t("post.photosFine", { n: RULES.maxPhotos })}</p>
+          <label className="check">
+            <input
+              id="blur-faces"
+              type="checkbox"
+              checked={blurFaces}
+              onChange={(event) => {
+                if (event.target.checked) {
+                  setBlurFaces(true)
+                  setBlurAsk(false)
+                  return
+                }
+                setBlurAsk(true)
+              }}
+            />
+            {t("post.blur")}
+          </label>
+          {blurAsk ? (
+            <div className="unlock-bar">
+              <p>{t("post.blurAsk")}</p>
+              <p className="fine">{t("post.blurAskBody")}</p>
+              <div className="actions">
+                <button type="button" data-action="confirm-blur-off" onClick={() => { setBlurFaces(false); setBlurAsk(false) }}>
+                  {t("post.blurYes")}
+                </button>
+                <button type="button" className="secondary" data-action="keep-blur" onClick={() => setBlurAsk(false)}>
+                  {t("post.blurNo")}
+                </button>
+              </div>
+            </div>
+          ) : null}
+          {!blurFaces ? <p className="form-note">{t("post.visible")}</p> : null}
           <input
             id="photos"
             name="photos"
@@ -782,27 +775,77 @@ function PostPage({ stationId }: { stationId: string }) {
             setPhotos(photos.filter((_, item) => item !== index))
             setPhotoNote("")
           }} />
-          {checking ? <p className="form-note" role="status">Blurring faces…</p> : null}
-          {photoNote ? <p className="form-note" role="status">{photoNote}</p> : null}
+          {checking ? <p className="form-note" role="status">{blurFaces ? t("post.blurWorking") : t("post.preparing")}</p> : null}
+          {photoNote ? <p className="form-note" role="status">{localizeMessage(lang, photoNote)}</p> : null}
         </div>
-        <p id="earn-preview" className="span-2">This report earns {preview} points.</p>
-        {error ? <p id="form-error" className="span-2" role="alert">{error}</p> : null}
+        <p id="earn-preview" className="span-2">{t("post.earn", { n: preview })}</p>
+        {error ? <p id="form-error" className="span-2" role="alert">{localizeMessage(lang, error)}</p> : null}
         <div className="span-2">
-          <button type="submit" disabled={pending || checking}>
-            {checking ? "Blurring faces…" : pending ? "Posting…" : "Post report"}
-          </button>
+          <button type="submit" disabled={pending || checking}>{busyLabel}</button>
         </div>
       </form>
     </section>
   )
 }
 
+function OfferGroup({ where }: { where: "station" | "train" }) {
+  const { state, redeem } = useStore()
+  const { lang, t } = useI18n()
+  const [pending, setPending] = useState("")
+  const offers = OFFERS.filter((offer) => offer.where === where)
+
+  return (
+    <>
+      <h2>{where === "station" ? t("wallet.stationOffers") : t("wallet.trainOffers")}</h2>
+      <ul className="ledger">
+        {offers.map((offer) => (
+          <li key={offer.id}>
+            <span>
+              {t(`offer.${offer.id}`)}
+              <small>{t("offer.worth", { cents: euro(offer.cents, lang), points: offer.points })}</small>
+            </span>
+            {pending === offer.id ? (
+              <span className="actions">
+                <button
+                  type="button"
+                  data-action="spend"
+                  data-offer={offer.id}
+                  onClick={() => {
+                    void redeem(offer.id).then((ok) => {
+                      if (ok) setPending("")
+                    })
+                  }}
+                >
+                  {t("wallet.confirm", { n: offer.points })}
+                </button>
+                <button type="button" className="secondary" data-action="cancel-spend" onClick={() => setPending("")}>
+                  {t("wallet.cancel")}
+                </button>
+              </span>
+            ) : (
+              <button
+                type="button"
+                data-action="ask-spend"
+                data-offer={offer.id}
+                disabled={state.points < offer.points}
+                onClick={() => setPending(offer.id)}
+              >
+                {t("wallet.spend", { n: offer.points })}
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </>
+  )
+}
+
 function WalletPage() {
-  const { state, now, error, saveName, reset } = useStore()
+  const { state, error, saveName, reset } = useStore()
+  const { lang, t } = useI18n()
   const [confirming, setConfirming] = useState(false)
-  const open = activeUnlocks(state, now)
-    .map((item) => ({ ...item, station: STATIONS.find((station) => station.id === item.stationId) }))
-    .filter((item) => item.station)
+  const level = levelFor(state.standing)
+  const upcoming = nextLevel(state.standing)
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -812,51 +855,64 @@ function WalletPage() {
 
   return (
     <section className="sheet wrap">
-      <p className="crumb"><Link href="/">All stations</Link></p>
-      <h1>Your account</h1>
+      <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
+      <h1>{t("wallet.title")}</h1>
       <p className="balance-hero" data-points={state.points}>{state.points}</p>
       <p className="lede">
-        Signed in as {state.email || state.name}. New accounts start with {STARTING_POINTS} points.
-        Opening a station costs {RULES.unlockCost} and lasts {UNLOCK_MINUTES} minutes.
-        Confirming someone else's report earns 2. Marking one resolved earns 1.
+        {upcoming
+          ? t("level.next", {
+              name: t(`level.${level.id}`),
+              left: upcoming.min - state.standing,
+              next: t(`level.${upcoming.id}`),
+            })
+          : t("level.top", { name: t(`level.${level.id}`) })}
       </p>
+      <p className="lede">{t("wallet.lede", { who: state.email || state.name, n: STARTING_POINTS })}</p>
       <form className="name-form" onSubmit={onSubmit}>
         <label>
-          Username
+          {t("wallet.username")}
           <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" />
         </label>
-        <button type="submit">Save username</button>
+        <button type="submit">{t("wallet.save")}</button>
       </form>
-      {error ? <p role="alert">{error}</p> : null}
-      <h2>Open stations</h2>
-      {open.length === 0 ? <p className="empty">No station is open right now.</p> : (
+      {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
+      <OfferGroup where="station" />
+      <OfferGroup where="train" />
+      <p className="fine">{t("wallet.codeNote")}</p>
+      <h2>{t("wallet.vouchers")}</h2>
+      {state.vouchers.length === 0 ? <p className="empty">{t("wallet.noVouchers")}</p> : (
         <ul className="plain">
-          {open.map((item) => (
-            <li key={item.stationId}>
-              <Link href={`/station/${item.stationId}`}>{item.station?.name}</Link>
-              {" · "}until {formatClock(item.until)}
+          {state.vouchers.map((voucher) => (
+            <li key={voucher.id}>
+              <span>
+                {t(`offer.${voucher.offerId}`)}
+                <small><code>{voucher.code}</code>{voucher.at ? ` · ${formatClock(voucher.at, lang === "de" ? "de-DE" : "en-GB")}` : ""}</small>
+              </span>
             </li>
           ))}
         </ul>
       )}
-      <h2>Ledger</h2>
+      <h2>{t("wallet.ledger")}</h2>
       <ul id="ledger" className="ledger">
-        {state.ledger.length === 0 ? <li>No points yet. A report is the way in.</li> : state.ledger.map((entry) => (
-          <li key={entry.id}>
-            <span>
-              {entry.reason}
-              <small>
-                {entry.at ? formatClock(entry.at) : ""}
-                {entry.detail ? ` · ${entry.detail}` : ""}
-              </small>
-            </span>
-            <span className={entry.delta >= 0 ? "delta plus" : "delta minus"}>
-              {entry.delta >= 0 ? `+${entry.delta}` : String(entry.delta)}
-            </span>
-          </li>
-        ))}
+        {state.ledger.length === 0 ? <li>{t("wallet.ledgerEmpty")}</li> : state.ledger.map((entry) => {
+          const shown = localizeLedger(lang, entry.reason, entry.detail)
+          return (
+            <li key={entry.id}>
+              <span>
+                {shown.reason}
+                <small>
+                  {entry.at ? formatClock(entry.at, lang === "de" ? "de-DE" : "en-GB") : ""}
+                  {shown.detail ? ` · ${shown.detail}` : ""}
+                </small>
+              </span>
+              <span className={entry.delta >= 0 ? "delta plus" : "delta minus"}>
+                {entry.delta >= 0 ? `+${entry.delta}` : String(entry.delta)}
+              </span>
+            </li>
+          )
+        })}
       </ul>
-      <h2>This account</h2>
+      <h2>{t("wallet.resetTitle")}</h2>
       {confirming ? (
         <div className="actions">
           <button type="button" data-action="do-reset" onClick={() => {
@@ -864,15 +920,15 @@ function WalletPage() {
               if (ok) setConfirming(false)
             })
           }}>
-            Erase your points and posts
+            {t("wallet.resetDo")}
           </button>
           <button type="button" className="secondary" data-action="cancel-reset" onClick={() => setConfirming(false)}>
-            Cancel
+            {t("wallet.resetCancel")}
           </button>
         </div>
       ) : (
         <button type="button" className="secondary" data-action="ask-reset" onClick={() => setConfirming(true)}>
-          Reset points and posts
+          {t("wallet.reset")}
         </button>
       )}
     </section>
@@ -881,6 +937,7 @@ function WalletPage() {
 
 function AdminPage() {
   const { state, accounts, error, loadAccounts, setRole } = useStore()
+  const { lang, t } = useI18n()
 
   useEffect(() => {
     if (state.role === "admin") void loadAccounts()
@@ -889,36 +946,40 @@ function AdminPage() {
   if (state.role !== "admin") {
     return (
       <section className="sheet wrap">
-        <p className="crumb"><Link href="/">All stations</Link></p>
-        <h1>Admins only</h1>
-        <p>This page lists accounts. Your role is user.</p>
+        <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
+        <h1>{t("admin.only")}</h1>
+        <p>{t("admin.onlyBody")}</p>
       </section>
     )
   }
 
   return (
     <section className="sheet wrap">
-      <p className="crumb"><Link href="/">All stations</Link></p>
-      <h1>Accounts</h1>
-      <p className="lede">Make someone an admin or a regular user. Usernames stay on their reports.</p>
-      {error ? <p role="alert">{error}</p> : null}
+      <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
+      <h1>{t("admin.title")}</h1>
+      <p className="lede">{t("admin.lede")}</p>
+      {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
       <ul id="accounts" className="ledger">
-        {accounts.length === 0 ? <li>No accounts yet.</li> : accounts.map((account) => (
+        {accounts.length === 0 ? <li>{t("admin.none")}</li> : accounts.map((account) => (
           <li key={account.id}>
             <span>
-              {account.username || "No username"}
+              {account.username || t("admin.noName")}
               <small>
-                {account.email || "No email"}
-                {` · ${account.points} points · ${account.role}`}
+                {t("admin.meta", {
+                  email: account.email || t("admin.noEmail"),
+                  points: account.points,
+                  level: t(`level.${levelFor(account.standing).id}`),
+                  role: account.role,
+                })}
               </small>
             </span>
             {account.role === "admin" ? (
               <button type="button" className="secondary" data-action="set-role" data-role="user" data-user={account.id} onClick={() => void setRole(account.id, "user")}>
-                Make user
+                {t("admin.makeUser")}
               </button>
             ) : (
               <button type="button" data-action="set-role" data-role="admin" data-user={account.id} onClick={() => void setRole(account.id, "admin")}>
-                Make admin
+                {t("admin.makeAdmin")}
               </button>
             )}
           </li>

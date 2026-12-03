@@ -5,6 +5,7 @@ import { parseHash } from "../src/hash.ts"
 import {
   RULES,
   addReport,
+  applyIncomingVote,
   applyReaction,
   emptyState,
   filterStations,
@@ -14,14 +15,16 @@ import {
   loadState,
   materializeSeed,
   presentReport,
+  redeemDiscount,
   relativeTime,
   rename,
   scoreReport,
   usernameError,
   sortStations,
-  unlockStation,
 } from "../src/logic.ts"
 import { padFaceBox, photoPaths } from "../src/photos.ts"
+import { placesFromOverpass } from "../src/places.ts"
+import { levelFor, nextLevel, threadBodyError, threadTitleError } from "../src/points.ts"
 import { KINDS } from "../src/types.ts"
 
 const now = 1_700_000_000_000
@@ -36,15 +39,16 @@ const valid = {
   note: "Board still says plus ten and the doors are shut.",
 }
 
-test("scoring pays a full report enough to open one station", () => {
+test("scoring pays a full report the posted cap", () => {
   assert.deepEqual(scoreReport({ line: "", delayMin: "", platform: "", note: "x" }), {
     points: 8,
     breakdown: ["A report"],
   })
   const full = scoreReport(valid)
   assert.equal(full.points, 12)
+  assert.equal(RULES.basePoints, 8)
+  assert.equal(RULES.maxPoints, 12)
   assert.deepEqual(full.breakdown, ["A report", "Line named", "Delay or platform"])
-  assert.ok(full.points >= RULES.unlockCost)
 })
 
 test("posting earns points without mutating the previous state", () => {
@@ -54,8 +58,10 @@ test("posting earns points without mutating the previous state", () => {
   if (!result.ok) return
   assert.equal(result.earned, 12)
   assert.equal(state.points, 0)
+  assert.equal(state.standing, 0)
   assert.equal(state.posts.length, 0)
   assert.equal(result.state.points, 12)
+  assert.equal(result.state.standing, 12)
   assert.equal(result.state.posts[0]?.text, valid.note)
   assert.equal(result.state.name, "Ada M.")
   assert.equal(result.state.ledger[0]?.reason, "Reported at Berlin Hauptbahnhof")
@@ -104,59 +110,134 @@ test("the ledger keeps the newest 100 entries", () => {
   assert.equal(state.ledger[0]?.reason, "Reported at Berlin Hauptbahnhof")
 })
 
-test("unlock spends points once and expires", () => {
-  const posted = addReport(emptyState(), { ...valid, id: "p1" }, now, STATIONS)
-  const poor = unlockStation(emptyState(), BERLIN_HBF, now, STATIONS)
+test("a discount spends wallet points and leaves standing", () => {
+  let state = emptyState()
+  for (let i = 0; i < 3; i += 1) {
+    const posted = addReport(
+      state,
+      { ...valid, id: `p${i}` },
+      now + i * 20_000,
+      STATIONS,
+    )
+    assert.equal(posted.ok, true)
+    if (!posted.ok) return
+    state = posted.state
+  }
+  assert.equal(state.points, 36)
+  assert.equal(state.standing, 36)
+  assert.equal(isUnlocked(state, BERLIN_HBF, now), true)
+
+  const poor = redeemDiscount(emptyState(), "coffee", now, "AB12CD34")
   assert.equal(poor.ok, false)
   assert.equal(poor.state.points, 0)
-  assert.equal(posted.ok, true)
-  if (!posted.ok) return
-
-  const opened = unlockStation(posted.state, BERLIN_HBF, now, STATIONS)
-  assert.equal(opened.ok, true)
-  if (!opened.ok) return
-  assert.equal(opened.state.points, 4)
-  assert.equal(posted.state.points, 12)
-  assert.equal(opened.state.ledger[0]?.detail, "30 minutes of reports")
-  assert.equal(RULES.unlockMs, 30 * 60 * 1000)
-  assert.equal(isUnlocked(opened.state, BERLIN_HBF, now + 1000), true)
-  assert.equal(isUnlocked(opened.state, BERLIN_HBF, now + RULES.unlockMs), false)
-
-  const again = unlockStation(opened.state, BERLIN_HBF, now + 1000, STATIONS)
-  assert.equal(again.ok, false)
-  assert.equal(again.state.points, 4)
-  const unknown = unlockStation(opened.state, "missing", now, STATIONS)
+  const unknown = redeemDiscount(state, "nope", now, "AB12CD34")
   assert.equal(unknown.ok, false)
   if (unknown.ok) return
-  assert.match(unknown.error, /Unknown/)
+  assert.match(unknown.error, /Unknown discount/)
+  const short = redeemDiscount(state, "coffee", now, "abc")
+  assert.equal(short.ok, false)
+  if (short.ok) return
+  assert.match(short.error, /not ready/)
+
+  const spent = redeemDiscount(state, "coffee", now + 80_000, "ab12cd34")
+  assert.equal(spent.ok, true)
+  if (!spent.ok) return
+  assert.equal(spent.spent, 25)
+  assert.equal(spent.code, "AB12CD34")
+  assert.equal(spent.state.points, 11)
+  assert.equal(spent.state.standing, 36)
+  assert.equal(state.points, 36)
+  assert.equal(spent.state.ledger[0]?.reason, "Redeemed a discount")
+  assert.equal(spent.state.ledger[0]?.detail, "coffee · AB12CD34")
+  assert.equal(spent.state.vouchers[0]?.code, "AB12CD34")
+  const again = redeemDiscount(spent.state, "coffee", now + 90_000, "ZZZZZZZZ")
+  assert.equal(again.ok, false)
+  if (again.ok) return
+  assert.match(again.error, /more points/)
+  assert.equal(again.state.points, 11)
 })
 
-test("reactions pay once, only on someone else's open report", () => {
+test("useful votes pay once, and a sample vote pays nothing", () => {
   const posted = addReport(emptyState(), { ...valid, id: "mine" }, now, STATIONS)
   const sample = materializeSeed(SEED, now).find((report) => report.id === "seed-berlin-hbf-1")
   assert.equal(posted.ok, true)
-  if (!posted.ok) return
-  const own = applyReaction(posted.state, posted.state.posts[0] ?? null, "confirm", now, STATIONS)
-  const closed = applyReaction(posted.state, sample ?? null, "confirm", now, STATIONS)
+  assert.ok(sample)
+  if (!posted.ok || !sample) return
+  const own = applyReaction(posted.state, posted.state.posts[0] ?? null, "useful", now, STATIONS)
   assert.equal(own.ok, false)
-  assert.equal(closed.ok, false)
-  if (own.ok || closed.ok) return
+  if (own.ok) return
   assert.match(own.error, /someone else/)
-  assert.match(closed.error, /Open this station/)
 
-  const opened = unlockStation(posted.state, BERLIN_HBF, now, STATIONS)
-  assert.equal(opened.ok, true)
-  if (!opened.ok) return
-  const confirmed = applyReaction(opened.state, sample ?? null, "confirm", now + 10, STATIONS)
-  assert.equal(confirmed.ok, true)
-  if (!confirmed.ok) return
-  assert.equal(confirmed.earned, 2)
-  assert.equal(confirmed.state.points, 6)
-  const repeat = applyReaction(confirmed.state, sample ?? null, "resolve", now + 20, STATIONS)
+  const marked = applyReaction(posted.state, sample, "useful", now + 10, STATIONS)
+  assert.equal(marked.ok, true)
+  if (!marked.ok) return
+  assert.equal(marked.earned, 0)
+  assert.equal(marked.state.points, 12)
+  assert.equal(marked.state.standing, 12)
+  assert.equal(marked.state.actions[sample.id], "useful")
+  const repeat = applyReaction(marked.state, sample, "misleading", now + 20, STATIONS)
   assert.equal(repeat.ok, false)
   if (repeat.ok) return
   assert.match(repeat.error, /already responded/)
-  assert.equal(repeat.state.points, 6)
+  assert.equal(repeat.state.points, 12)
+
+  const other = { ...sample, id: "other-1", sample: false, own: false }
+  const useful = applyReaction(posted.state, other, "useful", now + 30, STATIONS)
+  assert.equal(useful.ok, true)
+  if (!useful.ok) return
+  assert.equal(useful.earned, 1)
+  assert.equal(useful.state.points, 13)
+  assert.equal(useful.state.standing, 13)
+  assert.equal(useful.state.ledger[0]?.reason, "Useful vote")
+  const dislike = applyReaction(posted.state, other, "misleading", now + 40, STATIONS)
+  assert.equal(dislike.ok, true)
+  if (!dislike.ok) return
+  assert.equal(dislike.earned, 0)
+  assert.equal(dislike.state.points, 12)
+  assert.equal(dislike.state.standing, 12)
+})
+
+test("incoming votes move standing and stop at zero", () => {
+  const start = emptyState()
+  start.points = 5
+  start.standing = 5
+  const useful = applyIncomingVote(start, "useful", { useful: 0, misleading: 0 }, now, "Berlin Hauptbahnhof")
+  assert.equal(useful.ok, true)
+  if (!useful.ok) return
+  assert.equal(useful.earned, 1)
+  assert.equal(useful.state.points, 6)
+  assert.equal(useful.state.standing, 6)
+  assert.equal(useful.state.ledger[0]?.reason, "A useful vote on your report")
+
+  const capped = applyIncomingVote(start, "useful", { useful: 10, misleading: 0 }, now, "Berlin Hauptbahnhof")
+  assert.equal(capped.ok, true)
+  if (!capped.ok) return
+  assert.equal(capped.earned, 0)
+  assert.equal(capped.state.points, 5)
+  assert.equal(capped.state.ledger.length, 0)
+
+  const hit = applyIncomingVote(start, "misleading", { useful: 0, misleading: 0 }, now, "Berlin Hauptbahnhof")
+  assert.equal(hit.ok, true)
+  if (!hit.ok) return
+  assert.equal(hit.earned, -2)
+  assert.equal(hit.state.points, 3)
+  assert.equal(hit.state.standing, 3)
+  assert.equal(hit.state.ledger[0]?.reason, "A misleading vote on your report")
+
+  const low = emptyState()
+  low.points = 1
+  low.standing = 1
+  const floored = applyIncomingVote(low, "misleading", { useful: 0, misleading: 9 }, now, "Berlin Hauptbahnhof")
+  assert.equal(floored.ok, true)
+  if (!floored.ok) return
+  assert.equal(floored.state.points, 0)
+  assert.equal(floored.state.standing, 0)
+  assert.equal(floored.earned, -1)
+  const full = applyIncomingVote(low, "misleading", { useful: 0, misleading: 10 }, now, "Berlin Hauptbahnhof")
+  assert.equal(full.ok, true)
+  if (!full.ok) return
+  assert.equal(full.earned, 0)
+  assert.equal(full.state.points, 1)
 })
 
 test("a face box grows and stays inside the photo", () => {
@@ -176,7 +257,7 @@ test("photo paths stay inside a report folder", () => {
   assert.deepEqual(photoPaths([path, "../secret.jpg", "https://example.com/0.jpg", path.replace("/0.jpg", "/4.jpg")]), [path])
 })
 
-test("a report can carry up to four photos, and a lock hides them", () => {
+test("a report can carry up to four photos, and the note stays readable", () => {
   const state = emptyState()
   const posted = addReport(state, { ...valid, photoCount: 2 }, now, STATIONS)
   assert.equal(posted.ok, true)
@@ -189,28 +270,11 @@ test("a report can carry up to four photos, and a lock hides them", () => {
   const sample = materializeSeed(SEED, now).find((report) => report.line === "ICE 573")
   assert.ok(sample)
   if (!sample) return
-  const hidden = presentReport({ ...sample, photoCount: 3 }, false)
-  assert.equal(hidden.locked, true)
-  assert.equal(hidden.photoCount, 3)
-  assert.deepEqual(hidden.photos, [])
-  assert.equal(hidden.text, "")
-})
-
-test("locked reports omit the useful fields", () => {
-  const sample = materializeSeed(SEED, now).find((report) => report.line === "ICE 573")
-  assert.ok(sample)
-  if (!sample) return
-  const hidden = presentReport(sample, false)
-  assert.equal(hidden.locked, true)
-  assert.equal(hidden.text, "")
-  assert.equal(hidden.line, "")
-  assert.equal(hidden.platform, "")
-  assert.equal(hidden.delayMin, null)
-  assert.equal(hidden.kind, null)
-  assert.match(presentReport(sample, true).text, /late inbound set/)
-  const own = presentReport({ ...sample, own: true, sample: false, text: "mine" }, false)
-  assert.equal(own.locked, false)
-  assert.equal(own.text, "mine")
+  const shown = presentReport({ ...sample, photoCount: 3 })
+  assert.equal(shown.locked, false)
+  assert.equal(shown.photoCount, 3)
+  assert.match(shown.text, /late inbound set/)
+  assert.equal(shown.line, "ICE 573")
 })
 
 test("seed reports point at real stations and keep their secrets stable", () => {
@@ -321,6 +385,7 @@ test("fresh count, relative time, rename, and storage", () => {
   if (!saved.ok) return
   const loaded = loadState(JSON.stringify(saved.state))
   assert.equal(loaded.points, 12)
+  assert.equal(loaded.standing, 12)
   assert.equal(loaded.posts[0]?.line, "ICE 100")
   assert.equal(loadState("{").points, 0)
   assert.equal(loadState(JSON.stringify({ version: 2 })).name, "")
@@ -329,6 +394,39 @@ test("fresh count, relative time, rename, and storage", () => {
     posts: [{ id: "x", stationId: "berlin-hbf", kind: "bus", text: "nope" }],
   }
   assert.equal(loadState(JSON.stringify(dirty)).posts.length, 0)
+})
+
+test("levels follow standing, and a thread needs a real title", () => {
+  assert.equal(levelFor(0).id, "new")
+  assert.equal(levelFor(49).id, "new")
+  assert.equal(levelFor(50).id, "regular")
+  assert.equal(levelFor(149).id, "regular")
+  assert.equal(levelFor(150).id, "commuter")
+  assert.equal(levelFor(400).id, "expert")
+  assert.equal(levelFor(1000).id, "voice")
+  assert.equal(levelFor(2500).id, "captain")
+  assert.equal(nextLevel(0)?.id, "regular")
+  assert.equal(nextLevel(2499)?.min, 2500)
+  assert.equal(nextLevel(2500), null)
+  assert.match(threadTitleError("ab") ?? "", /4 characters/)
+  assert.match(threadTitleError("a".repeat(81)) ?? "", /80 characters/)
+  assert.equal(threadTitleError("Shop closed"), null)
+  assert.match(threadBodyError("a") ?? "", /2 characters/)
+  assert.equal(threadBodyError("ok"), null)
+})
+
+test("nearby places keep the closest named café", () => {
+  const places = placesFromOverpass([
+    { type: "node", id: 1, lat: 52.526, lon: 13.37, tags: { amenity: "cafe", name: "Kaffee" } },
+    { type: "node", id: 2, lat: 52.5261, lon: 13.3702, tags: { amenity: "cafe", name: "Kaffee" } },
+    { type: "node", id: 3, lat: 52.53, lon: 13.37, tags: { shop: "bakery", name: "Brot" } },
+    { type: "node", id: 4, lat: 52.526, lon: 13.37, tags: { amenity: "cafe" } },
+  ], 52.525592, 13.369545)
+  assert.equal(places.length, 2)
+  assert.equal(places[0]?.name, "Kaffee")
+  assert.equal(places[0]?.kind, "cafe")
+  assert.equal(places[1]?.name, "Brot")
+  assert.ok((places[0]?.meters ?? 0) < (places[1]?.meters ?? 0))
 })
 
 test("routes stay on the board, a station, a post, or the wallet", () => {
@@ -345,6 +443,13 @@ test("routes stay on the board, a station, a post, or the wallet", () => {
   assert.deepEqual(parseHash("/post?station=hamburg-altona"), { name: "post", stationId: "hamburg-altona" })
   assert.deepEqual(parseHash("/wallet"), { name: "wallet" })
   assert.deepEqual(parseHash("/admin"), { name: "admin" })
+  assert.deepEqual(parseHash("/messages?to=ada"), { name: "messages", to: "ada" })
+  assert.deepEqual(parseHash("#/messages?to=ada"), { name: "messages", to: "ada" })
+  assert.deepEqual(parseHash("/train?line=ICE%20100&station=8011160"), {
+    name: "train",
+    line: "ICE 100",
+    stationId: "8011160",
+  })
 })
 
 test("usernames are short lowercase handles", () => {

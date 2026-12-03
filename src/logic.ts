@@ -1,3 +1,4 @@
+import { VOTE, authorVoteDelta, clampPoints, offerById } from "./points.ts"
 import {
   KINDS,
   type AppState,
@@ -12,14 +13,12 @@ import {
   type SeedReport,
   type Station,
   type StationFilter,
+  type Voucher,
 } from "./types.ts"
 
-export const UNLOCK_MINUTES = 30
 export const STARTING_POINTS = 30
 
 export const RULES = {
-  unlockCost: 8,
-  unlockMs: UNLOCK_MINUTES * 60 * 1000,
   cooldownMs: 15 * 1000,
   minNote: 12,
   maxNote: 280,
@@ -34,6 +33,10 @@ export const RULES = {
   maxPhotoBytes: 12 * 1024 * 1024,
   photoEdge: 1600,
   photoQuality: 0.82,
+  usefulVoter: VOTE.usefulVoter,
+  usefulCap: VOTE.usefulCap,
+  misleadingPenalty: VOTE.misleadingAuthor,
+  misleadingCap: VOTE.misleadingCap,
 }
 
 export function kindById(id: string | null): (typeof KINDS)[number] | null {
@@ -47,10 +50,12 @@ export function emptyState(): AppState {
     email: "",
     role: "user",
     points: 0,
+    standing: 0,
     ledger: [],
     unlocks: {},
     posts: [],
     actions: {},
+    vouchers: [],
     lastPostAt: 0,
   }
 }
@@ -82,8 +87,8 @@ export function relativeTime(createdAt: number, now: number): string {
   return `${Math.floor(hours / 24)} d ago`
 }
 
-export function formatClock(timestamp: number): string {
-  return new Intl.DateTimeFormat("en-GB", {
+export function formatClock(timestamp: number, locale = "en-GB"): string {
+  return new Intl.DateTimeFormat(locale, {
     hour: "2-digit",
     minute: "2-digit",
   }).format(new Date(timestamp))
@@ -178,6 +183,7 @@ export function addReport(
   const next = structuredClone(state)
   next.name = name
   next.points += earned.points
+  next.standing += earned.points
   next.lastPostAt = now
   next.posts.unshift(report)
   pushLedger(next, {
@@ -190,35 +196,41 @@ export function addReport(
   return { ok: true, state: next, report, earned: earned.points }
 }
 
-export function isUnlocked(state: AppState, stationId: string, now: number): boolean {
-  const until = state.unlocks[stationId]
-  return typeof until === "number" && until > now
+export function isUnlocked(_state: AppState, _stationId: string, _now: number): boolean {
+  return true
 }
 
-export function unlockStation(
+export function redeemDiscount(
   state: AppState,
-  stationId: string,
+  offerId: string,
   now: number,
-  stations: readonly Station[],
-): Result<{ until: number }> {
-  const station = stations.find((item) => item.id === stationId)
-  if (!station) return fail(state, "Unknown station.")
-  if (isUnlocked(state, stationId, now)) return fail(state, "This station is already open.")
-  if (state.points < RULES.unlockCost) {
-    return fail(state, `You need ${RULES.unlockCost - state.points} more points.`)
+  code: string,
+): Result<{ code: string; spent: number }> {
+  const offer = offerById(offerId)
+  if (!offer) return fail(state, "Unknown discount.")
+  const token = code.trim().toUpperCase()
+  if (!/^[A-Z0-9]{8}$/.test(token)) return fail(state, "That discount code is not ready.")
+  if (state.points < offer.points) {
+    return fail(state, `You need ${offer.points - state.points} more points.`)
   }
   const next = structuredClone(state)
-  next.points -= RULES.unlockCost
-  const until = now + RULES.unlockMs
-  next.unlocks = { ...next.unlocks, [stationId]: until }
-  pushLedger(next, {
-    id: `led-open-${stationId}-${now}`,
+  next.points -= offer.points
+  const voucher: Voucher = {
+    id: `voucher-${offer.id}-${now}`,
+    offerId: offer.id,
+    code: token,
+    points: offer.points,
     at: now,
-    delta: -RULES.unlockCost,
-    reason: `Opened ${station.name}`,
-    detail: `${UNLOCK_MINUTES} minutes of reports`,
+  }
+  next.vouchers = [voucher, ...next.vouchers].slice(0, 40)
+  pushLedger(next, {
+    id: `led-${voucher.id}`,
+    at: now,
+    delta: -offer.points,
+    reason: "Redeemed a discount",
+    detail: `${offer.id} · ${token}`,
   })
-  return { ok: true, state: next, until }
+  return { ok: true, state: next, code: token, spent: offer.points }
 }
 
 export function materializeSeed(seed: readonly SeedReport[], now: number): Report[] {
@@ -263,7 +275,7 @@ export function summarizeStation(
     others,
     own: reports.length - others,
     newestAt: reports[0]?.createdAt ?? null,
-    open: isUnlocked(state, stationId, now),
+    open: true,
   }
 }
 
@@ -277,8 +289,8 @@ export function feedForStation(stationId: string, feed: readonly PresentedReport
 export function summarizeFeed(
   stationId: string,
   feed: readonly PresentedReport[],
-  state: AppState,
-  now: number,
+  _state: AppState,
+  _now: number,
 ): { total: number; others: number; own: number; newestAt: number | null; open: boolean } {
   const reports = feedForStation(stationId, feed)
   const others = reports.filter((report) => !report.own).length
@@ -287,7 +299,7 @@ export function summarizeFeed(
     others,
     own: reports.length - others,
     newestAt: reports[0]?.createdAt ?? null,
-    open: isUnlocked(state, stationId, now),
+    open: true,
   }
 }
 
@@ -299,28 +311,16 @@ export function countFresh(
   return feed.filter((report) => now - report.createdAt <= windowMs && report.createdAt <= now).length
 }
 
-export function presentReport(report: Report, reveal: boolean): PresentedReport {
+export function presentReport(report: Report): PresentedReport {
   const photoCount = report.photoCount ?? 0
-  const shown = {
-    photoCount,
-    photos: [] as string[],
-    photoUrls: [] as string[],
-  }
-  if (reveal || report.own) return { ...report, ...shown, locked: false }
   return {
-    id: report.id,
-    stationId: report.stationId,
-    author: report.author,
-    createdAt: report.createdAt,
-    own: false,
-    sample: report.sample,
-    kind: null,
-    line: "",
-    delayMin: null,
-    platform: "",
-    text: "",
-    locked: true,
-    ...shown,
+    ...report,
+    locked: false,
+    photoCount,
+    photos: [],
+    photoUrls: [],
+    usefulCount: 0,
+    misleadingCount: 0,
   }
 }
 
@@ -333,25 +333,51 @@ export function applyReaction(
 ): Result<{ earned: number }> {
   if (!report || report.own) return fail(state, "You can only respond to someone else's report.")
   if (state.actions[report.id]) return fail(state, "You already responded to this report.")
-  if (reaction !== "confirm" && reaction !== "resolve") return fail(state, "Unknown response.")
-  if (!isUnlocked(state, report.stationId, now)) {
-    return fail(state, "Open this station before responding.")
-  }
-  const station = stations.find((item) => item.id === report.stationId)
+  if (reaction !== "useful" && reaction !== "misleading") return fail(state, "Unknown response.")
   const chosen = reaction as Reaction
-  const delta = chosen === "confirm" ? 2 : 1
   const next = structuredClone(state)
   next.actions = { ...next.actions, [report.id]: chosen }
-  next.points += delta
-  const place = station ? station.name : "a station"
-  pushLedger(next, {
-    id: `led-${chosen}-${report.id}`,
-    at: now,
-    delta,
-    reason: chosen === "confirm" ? `Confirmed a report at ${place}` : `Marked a report resolved at ${place}`,
-    detail: "",
-  })
-  return { ok: true, state: next, earned: delta }
+  if (report.sample) return { ok: true, state: next, earned: 0 }
+  const earned = chosen === "useful" ? RULES.usefulVoter : 0
+  if (earned > 0) {
+    next.points += earned
+    next.standing += earned
+    const station = stations.find((item) => item.id === report.stationId)
+    pushLedger(next, {
+      id: `led-${chosen}-${report.id}`,
+      at: now,
+      delta: earned,
+      reason: "Useful vote",
+      detail: station ? station.name : "",
+    })
+  }
+  return { ok: true, state: next, earned }
+}
+
+export function applyIncomingVote(
+  state: AppState,
+  reaction: string,
+  counts: { useful: number; misleading: number },
+  now: number,
+  place: string,
+): Result<{ earned: number }> {
+  if (reaction !== "useful" && reaction !== "misleading") return fail(state, "Unknown response.")
+  const delta = authorVoteDelta(reaction, counts)
+  const points = clampPoints(state.points, delta)
+  const standing = clampPoints(state.standing, delta)
+  const next = structuredClone(state)
+  next.points = points.next
+  next.standing = standing.next
+  if (points.applied !== 0 || standing.applied !== 0) {
+    pushLedger(next, {
+      id: `led-in-${reaction}-${now}`,
+      at: now,
+      delta: points.applied,
+      reason: reaction === "useful" ? "A useful vote on your report" : "A misleading vote on your report",
+      detail: place,
+    })
+  }
+  return { ok: true, state: next, earned: points.applied }
 }
 
 export function rename(state: AppState, name: string): Result<{ name: string }> {
@@ -486,9 +512,23 @@ export function loadState(raw: string | null): AppState {
     const actions: AppState["actions"] = {}
     if (isRecord(parsed.actions)) {
       for (const [id, reaction] of Object.entries(parsed.actions)) {
-        if (reaction === "confirm" || reaction === "resolve") actions[id] = reaction
+        if (reaction === "confirm" || reaction === "resolve" || reaction === "useful" || reaction === "misleading") {
+          actions[id] = reaction
+        }
       }
     }
+    const vouchers = Array.isArray(parsed.vouchers)
+      ? parsed.vouchers.filter(isRecord).slice(0, 40).flatMap((entry) => {
+          if (typeof entry.id !== "string" || typeof entry.code !== "string") return []
+          return [{
+            id: entry.id,
+            offerId: typeof entry.offerId === "string" ? entry.offerId : "",
+            code: entry.code,
+            points: typeof entry.points === "number" ? entry.points : 0,
+            at: typeof entry.at === "number" ? entry.at : 0,
+          }]
+        })
+      : []
     const ledger = Array.isArray(parsed.ledger)
       ? parsed.ledger.filter(isRecord).slice(0, RULES.ledgerLimit).map((entry) => ({
           id: typeof entry.id === "string" ? entry.id : "ledger",
@@ -506,6 +546,9 @@ export function loadState(raw: string | null): AppState {
       points: typeof parsed.points === "number" && Number.isFinite(parsed.points)
         ? Math.max(0, Math.trunc(parsed.points))
         : 0,
+      standing: typeof parsed.standing === "number" && Number.isFinite(parsed.standing)
+        ? Math.max(0, Math.trunc(parsed.standing))
+        : 0,
       ledger,
       unlocks,
       posts: Array.isArray(parsed.posts)
@@ -515,6 +558,7 @@ export function loadState(raw: string | null): AppState {
           })
         : [],
       actions,
+      vouchers,
       lastPostAt: typeof parsed.lastPostAt === "number" ? parsed.lastPostAt : 0,
     }
   } catch {

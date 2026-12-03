@@ -11,9 +11,15 @@ export const KINDS = [
 ] as const
 
 export type KindId = (typeof KINDS)[number]["id"]
-export type Reaction = "confirm" | "resolve"
+export type Reaction = "useful" | "misleading"
+export type StoredReaction = Reaction | "confirm" | "resolve"
 export type StationFilter = "all" | "open"
 export type Role = "user" | "admin"
+export type LevelId = "new" | "regular" | "commuter" | "expert" | "voice" | "captain"
+export type OfferId = "coffee" | "bakery" | "kiosk" | "snack" | "train-coffee" | "train-snack"
+export type OfferWhere = "station" | "train"
+export type ThreadScope = "report" | "train" | "station" | "direct"
+export type ThreadTopic = "delay" | "shop" | "odd" | "general" | "direct"
 
 export type AccountRow = {
   id: string
@@ -21,6 +27,7 @@ export type AccountRow = {
   email: string
   role: Role
   points: number
+  standing: number
 }
 
 export type Station = {
@@ -76,6 +83,38 @@ export type PresentedReport = {
   photoCount: number
   photos: string[]
   photoUrls: string[]
+  usefulCount: number
+  misleadingCount: number
+}
+
+export type Voucher = {
+  id: string
+  offerId: string
+  code: string
+  points: number
+  at: number
+}
+
+export type ThreadSummary = {
+  id: string
+  scope: ThreadScope
+  stationId: string
+  reportId: string
+  line: string
+  topic: ThreadTopic
+  title: string
+  author: string
+  createdAt: number
+  updatedAt: number
+  replies: number
+}
+
+export type ThreadPost = {
+  id: string
+  author: string
+  body: string
+  createdAt: number
+  own: boolean
 }
 
 export type LedgerEntry = {
@@ -92,10 +131,12 @@ export type AppState = {
   email: string
   role: Role
   points: number
+  standing: number
   ledger: LedgerEntry[]
   unlocks: Record<string, number>
   posts: Report[]
-  actions: Record<string, Reaction>
+  actions: Record<string, StoredReaction>
+  vouchers: Voucher[]
   lastPostAt: number
 }
 

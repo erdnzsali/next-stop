@@ -64,10 +64,10 @@ function euro(cents: number, lang: "en" | "de"): string {
 
 function CornerTools() {
   return (
-    <>
+    <div className="corner-tools">
       <LangButton floating />
       <ThemeButton floating />
-    </>
+    </div>
   )
 }
 
@@ -165,7 +165,7 @@ function Header({ route }: { route: Route }) {
           ) : null}
         </nav>
         <div className="who">
-          <span>{state.name}</span>
+          <span className="who-name">{state.name}</span>
           <small>{state.role === "admin" ? t("role.admin") : t("role.user")}</small>
           <LangButton />
           <ThemeButton />
@@ -295,22 +295,8 @@ function HomePage() {
           <h1>{t("home.title")}</h1>
           <p className="lede">{t("home.lede")}</p>
         </div>
+        <p className="stats">{t("home.stats", { n: countFresh(feed, now) })}</p>
       </div>
-      <ol className="steps">
-        <li>
-          <b>{t("home.step1.title")}</b>
-          <span>{t("home.step1.body")}</span>
-        </li>
-        <li>
-          <b>{t("home.step2.title")}</b>
-          <span>{t("home.step2.body", { base: RULES.basePoints, max: RULES.maxPoints })}</span>
-        </li>
-        <li>
-          <b>{t("home.step3.title")}</b>
-          <span>{t("home.step3.body")}</span>
-        </li>
-      </ol>
-      <p className="stats">{t("home.stats", { n: countFresh(feed, now) })}</p>
       <div className="home-grid">
         <div className="board-wrap">
           <StationMap stations={mapped} openKey="" fit={narrowed} />
@@ -327,12 +313,12 @@ function HomePage() {
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
             </label>
+            <p className="list-hint">
+              {narrowed
+                ? t("home.onMap", { n: mapped.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })
+                : t("home.mapHint", { n: STATIONS.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })}
+            </p>
           </div>
-          <p className="list-hint">
-            {narrowed
-              ? t("home.onMap", { n: mapped.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })
-              : t("home.mapHint", { n: STATIONS.length.toLocaleString(lang === "de" ? "de-DE" : "en-GB") })}
-          </p>
           {listed.length === 0 ? (
             <p className="empty">{t("home.emptySearch")}</p>
           ) : listed.map((station) => {
@@ -353,6 +339,20 @@ function HomePage() {
           })}
         </div>
       </div>
+      <ol className="steps">
+        <li>
+          <b>{t("home.step1.title")}</b>
+          <span>{t("home.step1.body")}</span>
+        </li>
+        <li>
+          <b>{t("home.step2.title")}</b>
+          <span>{t("home.step2.body", { base: RULES.basePoints, max: RULES.maxPoints })}</span>
+        </li>
+        <li>
+          <b>{t("home.step3.title")}</b>
+          <span>{t("home.step3.body")}</span>
+        </li>
+      </ol>
     </div>
   )
 }
@@ -385,7 +385,7 @@ function StationBoard({ stationId }: { stationId: string }) {
   const lines = [...new Set(cards.map((card) => card.line.trim()).filter((line) => line.length >= 2))]
 
   return (
-    <section className="sheet wrap station-sheet">
+    <section className="sheet wrap wide station-sheet">
       <div className="station-head">
         <div>
           <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
@@ -396,32 +396,36 @@ function StationBoard({ stationId }: { stationId: string }) {
         <Link className="button" href={`/post?station=${station.id}`}>{t("station.post")}</Link>
       </div>
       {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
-      <StationPlaces lat={station.lat} lon={station.lon} />
-      {lines.length > 0 ? (
-        <section className="train-links">
-          <h2>{t("station.trains")}</h2>
-          <div className="filters">
-            {lines.map((line) => (
-              <Link key={line} href={`/train?line=${encodeURIComponent(line)}&station=${encodeURIComponent(station.id)}`}>
-                {t("station.trainLink", { line })}
-              </Link>
-            ))}
-          </div>
-        </section>
-      ) : null}
-      <StationTalk stationId={station.id} />
-      <div id="feed" className="feed">
-        {cards.length === 0 ? <p className="empty">{t("station.empty")}</p> : null}
-        {cards.map((card) => (
-          <FeedCard
-            key={card.id}
-            card={card}
-            now={now}
-            reaction={state.actions[card.id]}
-            onReact={(reaction) => { void respond(card.id, reaction) }}
-          />
-        ))}
+      <div className="station-layout">
+        <div id="feed" className="feed">
+          {cards.length === 0 ? <p className="empty">{t("station.empty")}</p> : null}
+          {cards.map((card) => (
+            <FeedCard
+              key={card.id}
+              card={card}
+              now={now}
+              reaction={state.actions[card.id]}
+              onReact={(reaction) => { void respond(card.id, reaction) }}
+            />
+          ))}
+        </div>
+        <aside className="station-side">
+          <StationPlaces lat={station.lat} lon={station.lon} />
+          {lines.length > 0 ? (
+            <section className="train-links panel">
+              <h2>{t("station.trains")}</h2>
+              <div className="filters">
+                {lines.map((line) => (
+                  <Link key={line} href={`/train?line=${encodeURIComponent(line)}&station=${encodeURIComponent(station.id)}`} aria-label={t("station.trainLink", { line })}>
+                    {line}
+                  </Link>
+                ))}
+              </div>
+            </section>
+          ) : null}
+        </aside>
       </div>
+      <StationTalk stationId={station.id} />
     </section>
   )
 }
@@ -470,23 +474,27 @@ function FeedCard({
           <ReportPhotos urls={card.photoUrls} count={card.photoCount} />
           {facts ? <p className="facts">{facts}</p> : null}
           <p className="body">{card.text}</p>
-          <p className="fine">{t("vote.counts", { useful: card.usefulCount, misleading: card.misleadingCount })}</p>
-          {card.own ? null : voted ? (
-            <p className="response">{voted}</p>
-          ) : (
-            <div className="actions">
-              <button type="button" data-action="react" data-reaction="useful" onClick={() => onReact("useful")}>
-                {t("vote.useful")} · +1
-              </button>
-              <button type="button" className="secondary" data-action="react" data-reaction="misleading" onClick={() => onReact("misleading")}>
-                {t("vote.misleading")}
-              </button>
+          <footer className="card-foot">
+            <p className="fine">{t("vote.counts", { useful: card.usefulCount, misleading: card.misleadingCount })}</p>
+            <div className="card-actions">
+              {card.own ? null : voted ? (
+                <p className="response">{voted}</p>
+              ) : (
+                <div className="actions">
+                  <button type="button" data-action="react" data-reaction="useful" onClick={() => onReact("useful")}>
+                    {t("vote.useful")} · +1
+                  </button>
+                  <button type="button" className="secondary" data-action="react" data-reaction="misleading" onClick={() => onReact("misleading")}>
+                    {t("vote.misleading")}
+                  </button>
+                </div>
+              )}
+              {!card.own && !card.sample ? (
+                <Link className="quiet-link" href={`/messages?to=${encodeURIComponent(card.author)}`}>{t("card.message")} {card.author}</Link>
+              ) : null}
             </div>
-          )}
-          {!card.own && !card.sample ? (
-            <p><Link href={`/messages?to=${encodeURIComponent(card.author)}`}>{t("card.message")} {card.author}</Link></p>
-          ) : null}
-          <ReportTalk reportId={card.id} />
+            <ReportTalk reportId={card.id} />
+          </footer>
         </>
       )}
     </article>
@@ -748,7 +756,7 @@ function PostPage({ stationId }: { stationId: string }) {
             {t("post.blur")}
           </label>
           {blurAsk ? (
-            <div className="unlock-bar">
+            <div className="notice">
               <p>{t("post.blurAsk")}</p>
               <p className="fine">{t("post.blurAskBody")}</p>
               <div className="actions">
@@ -797,7 +805,7 @@ function OfferGroup({ where }: { where: "station" | "train" }) {
   return (
     <>
       <h2>{where === "station" ? t("wallet.stationOffers") : t("wallet.trainOffers")}</h2>
-      <ul className="ledger">
+      <ul className="offer-grid">
         {offers.map((offer) => (
           <li key={offer.id}>
             <span>
@@ -857,37 +865,31 @@ function WalletPage() {
     <section className="sheet wrap">
       <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
       <h1>{t("wallet.title")}</h1>
-      <p className="balance-hero" data-points={state.points}>{state.points}</p>
-      <p className="lede">
-        {upcoming
-          ? t("level.next", {
-              name: t(`level.${level.id}`),
-              left: upcoming.min - state.standing,
-              next: t(`level.${upcoming.id}`),
-            })
-          : t("level.top", { name: t(`level.${level.id}`) })}
-      </p>
-      <p className="lede">{t("wallet.lede", { who: state.email || state.name, n: STARTING_POINTS })}</p>
-      <form className="name-form" onSubmit={onSubmit}>
-        <label>
-          {t("wallet.username")}
-          <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" />
-        </label>
-        <button type="submit">{t("wallet.save")}</button>
-      </form>
-      {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
+      <div className="wallet-hero">
+        <p className="balance-hero" data-points={state.points}>{state.points}</p>
+        <div>
+          <p className="lede">
+            {upcoming
+              ? t("level.next", {
+                  name: t(`level.${level.id}`),
+                  left: upcoming.min - state.standing,
+                  next: t(`level.${upcoming.id}`),
+                })
+              : t("level.top", { name: t(`level.${level.id}`) })}
+          </p>
+          <p className="lede">{t("wallet.lede", { who: state.email || state.name, n: STARTING_POINTS })}</p>
+        </div>
+      </div>
       <OfferGroup where="station" />
       <OfferGroup where="train" />
       <p className="fine">{t("wallet.codeNote")}</p>
       <h2>{t("wallet.vouchers")}</h2>
       {state.vouchers.length === 0 ? <p className="empty">{t("wallet.noVouchers")}</p> : (
-        <ul className="plain">
+        <ul className="voucher-list">
           {state.vouchers.map((voucher) => (
             <li key={voucher.id}>
-              <span>
-                {t(`offer.${voucher.offerId}`)}
-                <small><code>{voucher.code}</code>{voucher.at ? ` · ${formatClock(voucher.at, lang === "de" ? "de-DE" : "en-GB")}` : ""}</small>
-              </span>
+              <span>{t(`offer.${voucher.offerId}`)}</span>
+              <span><code>{voucher.code}</code>{voucher.at ? ` · ${formatClock(voucher.at, lang === "de" ? "de-DE" : "en-GB")}` : ""}</span>
             </li>
           ))}
         </ul>
@@ -912,7 +914,16 @@ function WalletPage() {
           )
         })}
       </ul>
+      {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
+      <section className="account-block">
       <h2>{t("wallet.resetTitle")}</h2>
+      <form className="name-form" onSubmit={onSubmit}>
+        <label>
+          {t("wallet.username")}
+          <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" />
+        </label>
+        <button type="submit">{t("wallet.save")}</button>
+      </form>
       {confirming ? (
         <div className="actions">
           <button type="button" data-action="do-reset" onClick={() => {
@@ -931,6 +942,7 @@ function WalletPage() {
           {t("wallet.reset")}
         </button>
       )}
+      </section>
     </section>
   )
 }

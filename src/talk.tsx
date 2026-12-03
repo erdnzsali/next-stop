@@ -78,7 +78,7 @@ export function ThreadList({
     <div className="talk-list">
       {threads.map((thread) => (
         <article key={thread.id} className="thread-card">
-          <header>
+          <header className="thread-head">
             <span className="pill">{t(`topic.${thread.topic}`)}</span>
             <strong>{thread.title}</strong>
             <small>{thread.author} · {formatAgo(thread.updatedAt || thread.createdAt, now, lang)}</small>
@@ -180,8 +180,10 @@ export function StationTalk({ stationId }: { stationId: string }) {
 
   return (
     <section className="talk">
-      <h2>{t("station.talk")}</h2>
-      <p className="fine">{t("station.talkLede")}</p>
+      <div className="section-head">
+        <h2>{t("station.talk")}</h2>
+        <p className="fine">{t("station.talkLede")}</p>
+      </div>
       <div className="filters">
         <button type="button" aria-pressed={topic === ""} onClick={() => { setTopic(""); void reload("") }}>{t("home.all")}</button>
         {TOPICS.map((item) => (
@@ -195,8 +197,10 @@ export function StationTalk({ stationId }: { stationId: string }) {
           </button>
         ))}
       </div>
-      <ThreadList threads={threads} now={now} />
-      <ThreadComposer scope="station" stationId={stationId} line="" onPosted={() => { void reload() }} />
+      <div className="talk-layout">
+        <ThreadComposer scope="station" stationId={stationId} line="" onPosted={() => { void reload() }} />
+        <ThreadList threads={threads} now={now} />
+      </div>
     </section>
   )
 }
@@ -267,14 +271,16 @@ export function TrainBoard({ line, stationId }: { line: string; stationId: strin
   }, [line])
 
   return (
-    <section className="sheet wrap">
+    <section className="sheet wrap wide">
       <p className="crumb">
         {stationId ? <Link href={`/station/${encodeURIComponent(stationId)}`}>{t("train.back")}</Link> : <Link href="/">{t("station.back")}</Link>}
       </p>
       <h1>{t("train.title", { line })}</h1>
       <p className="lede">{t("train.lede")}</p>
-      <ThreadList threads={threads} now={now} />
-      <ThreadComposer scope="train" stationId={stationId} line={line} onPosted={() => { void reload() }} />
+      <div className="talk-layout">
+        <ThreadComposer scope="train" stationId={stationId} line={line} onPosted={() => { void reload() }} />
+        <ThreadList threads={threads} now={now} />
+      </div>
     </section>
   )
 }
@@ -331,35 +337,39 @@ export function MessagesBoard({ to }: { to: string }) {
   }
 
   return (
-    <section className="sheet wrap">
+    <section className="sheet wrap wide">
       <p className="crumb"><Link href="/">{t("station.back")}</Link></p>
       <h1>{t("messages.title")}</h1>
       <p className="lede">{t("messages.lede")}</p>
-      {to ? (
-        <form className="talk-form" onSubmit={onStart}>
-          <h2>{t("messages.to", { name: to })}</h2>
-          <label>
-            {t("talk.body")}
-            <textarea name="body" maxLength={500} required placeholder={t("talk.bodyPh")} />
-          </label>
-          <TalkError message={error} />
-          <button type="submit" disabled={pending}>{pending ? t("post.posting") : t("messages.send")}</button>
-        </form>
-      ) : null}
-      {threads.length === 0 ? <p className="empty">{t("messages.empty")}</p> : (
-        <div className="message-layout">
-          <ul className="plain">
-            {threads.map((thread) => (
-              <li key={thread.id}>
-                <button type="button" className="secondary" aria-pressed={openId === thread.id} onClick={() => { void choose(thread.id) }}>
-                  {thread.title || thread.author}
-                  <small>{formatAgo(thread.updatedAt, now, lang)}</small>
-                </button>
-              </li>
-            ))}
-          </ul>
+      <div className="message-layout">
+        <div className="inbox panel">
+          {threads.length === 0 ? <p className="empty">{t("messages.empty")}</p> : (
+            <ul className="inbox-list">
+              {threads.map((thread) => (
+                <li key={thread.id}>
+                  <button type="button" aria-pressed={openId === thread.id} onClick={() => { void choose(thread.id) }}>
+                    <span>{thread.title || thread.author}</span>
+                    <small>{formatAgo(thread.updatedAt, now, lang)}</small>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+        <div className="reading">
+          {to ? (
+            <form className="talk-form" onSubmit={onStart}>
+              <h2>{t("messages.to", { name: to })}</h2>
+              <label>
+                {t("talk.body")}
+                <textarea name="body" maxLength={500} required placeholder={t("talk.bodyPh")} />
+              </label>
+              <TalkError message={error} />
+              <button type="submit" disabled={pending}>{pending ? t("post.posting") : t("messages.send")}</button>
+            </form>
+          ) : null}
           {openId ? (
-            <div>
+            <div className="panel">
               <Posts posts={posts} now={now} />
               <form className="talk-form" onSubmit={onReply}>
                 <label>
@@ -370,9 +380,9 @@ export function MessagesBoard({ to }: { to: string }) {
                 <button type="submit" disabled={pending}>{pending ? t("post.posting") : t("talk.reply")}</button>
               </form>
             </div>
-          ) : <p className="fine">{t("messages.pick")}</p>}
+          ) : <p className="fine panel">{t("messages.pick")}</p>}
         </div>
-      )}
+      </div>
     </section>
   )
 }
@@ -403,19 +413,18 @@ export function StationPlaces({ lat, lon }: { lat: number; lon: number }) {
   }, [lat, lon])
 
   return (
-    <section className="places">
+    <section className="places panel">
       <h2>{t("station.places")}</h2>
       {places === null && !down ? <p className="fine">{t("auth.opening")}</p> : null}
       {down ? <p className="fine">{t("station.placesDown")}</p> : null}
       {places && places.length === 0 && !down ? <p className="empty">{t("station.placesEmpty")}</p> : null}
       {places && places.length > 0 ? (
-        <ul className="plain">
+        <ul className="place-list">
           {places.map((place) => (
             <li key={place.id}>
-              <span>
-                {place.name}
-                <small>{t(`place.${place.kind}`)} · {t("place.meters", { n: place.meters })}</small>
-              </span>
+              <span className="place-name">{place.name}</span>
+              <span className="pill">{t(`place.${place.kind}`)}</span>
+              <span className="place-distance">{t("place.meters", { n: place.meters })}</span>
             </li>
           ))}
         </ul>

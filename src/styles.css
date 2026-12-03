@@ -190,15 +190,17 @@ nav a[aria-current="page"] { background: var(--canopy-soft); }
   min-height: 36px;
   padding: 6px 12px;
 }
-button.theme-floating {
+button.theme-floating,
+button.lang-floating {
   position: fixed;
   top: 14px;
-  right: 14px;
   z-index: 6;
   background: var(--canopy);
   color: var(--canopy-text);
   border: 1px solid var(--ghost-line);
 }
+button.theme-floating { right: 14px; }
+button.lang-floating { right: 108px; }
 
 .ticket {
   margin-left: 0;
@@ -409,6 +411,12 @@ input, select, textarea {
 }
 textarea { min-height: 120px; resize: vertical; }
 label { display: grid; gap: 6px; font-size: 0.92rem; }
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+label.check input { width: auto; }
 .search-label { display: block; }
 
 .station-row {
@@ -607,6 +615,24 @@ label { display: grid; gap: 6px; font-size: 0.92rem; }
 .delta { font-variant-numeric: tabular-nums; font-weight: 700; }
 .delta.plus { color: var(--green-deep); }
 .delta.minus { color: var(--alert); }
+.plain li { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.plain small, .plain code { color: var(--muted); }
+
+.talk, .places, .train-links, .report-talk { margin: 18px 0; }
+.talk-list { display: grid; gap: 10px; }
+.thread-card, .talk-posts li {
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 12px 14px;
+}
+.talk-posts { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
+.talk-posts li.own { box-shadow: inset 3px 0 0 var(--green); }
+.talk-form { display: grid; gap: 8px; margin-top: 10px; }
+.talk-form textarea { min-height: 72px; }
+.thread-card header, .places li span { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.message-layout { display: grid; gap: 16px; align-items: start; }
+.ledger .actions { justify-content: flex-end; }
 
 #toast {
   position: fixed;
@@ -627,6 +653,7 @@ label { display: grid; gap: 6px; font-size: 0.92rem; }
 @media (min-width: 720px) {
   .form-grid.two { grid-template-columns: 1fr 1fr; }
   .span-2 { grid-column: span 2; }
+  .message-layout { grid-template-columns: minmax(160px, 220px) minmax(0, 1fr); }
 }
 
 @media (min-width: 900px) {

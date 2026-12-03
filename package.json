@@ -2,7 +2,7 @@
   "name": "next-stop",
   "private": true,
   "version": "0.1.0",
-  "description": "A train station board for Germany. Post what you see, earn points, and spend them to read recent updates.",
+  "description": "A train station board for Germany. Post what you see, earn points, and spend them on a discount.",
   "type": "module",
   "scripts": {
     "dev": "next dev",

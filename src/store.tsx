@@ -1,9 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { STATIONS } from "./data.ts"
-import { RULES, UNLOCK_MINUTES, cleanUsername, emptyState, usernameError, validateReport } from "./logic.ts"
+import { readLang, translate } from "./i18n.tsx"
+import { RULES, cleanUsername, emptyState, usernameError, validateReport } from "./logic.ts"
 import { PHOTO_BUCKET, compressPhoto, photoFileError, photoPaths, reportPhotoPath, signReportPhotos } from "./photos.ts"
 import { supabase } from "./supabase.ts"
-import type { AccountRow, AppState, KindId, LedgerEntry, PresentedReport, Reaction, ReportInput, Role } from "./types.ts"
+import type { AccountRow, AppState, KindId, LedgerEntry, PresentedReport, Reaction, ReportInput, Role, StoredReaction, ThreadPost, ThreadScope, ThreadSummary, ThreadTopic, Voucher } from "./types.ts"
 import { KINDS } from "./types.ts"
 
 type Board = {
@@ -14,6 +15,12 @@ type Board = {
   email?: string
   role?: string
   points?: number
+  standing?: number
+  code?: string
+  threadId?: string
+  threads?: unknown
+  posts?: unknown
+  vouchers?: Voucher[]
   lastPostAt?: number
   accounts?: unknown[]
   ledger?: LedgerEntry[]
@@ -32,8 +39,16 @@ type StoreValue = {
   ready: boolean
   bootError: string
   postReport: (input: ReportInput) => Promise<boolean>
-  openStation: (stationId: string) => Promise<boolean>
+  redeem: (offerId: string) => Promise<boolean>
   respond: (reportId: string, reaction: Reaction) => Promise<boolean>
+  listThreads: (scope: "station" | "train", stationId: string, line: string, topic: string) => Promise<ThreadSummary[] | null>
+  openThread: (input: { scope: "station" | "train"; stationId: string; line: string; topic: string; title: string; body: string }) => Promise<string | null>
+  loadThread: (threadId: string) => Promise<ThreadPost[] | null>
+  replyThread: (threadId: string, body: string) => Promise<boolean>
+  reportReplies: (reportId: string) => Promise<ThreadPost[] | null>
+  replyReport: (reportId: string, body: string) => Promise<boolean>
+  listMessages: () => Promise<ThreadSummary[] | null>
+  openDirect: (username: string, body: string) => Promise<string | null>
   phase: "loading" | "auth" | "board"
   accounts: AccountRow[]
   saveName: (name: string) => Promise<boolean>
@@ -81,6 +96,8 @@ function readPresented(value: unknown): PresentedReport | null {
     sample: value.sample === true,
     photoCount,
     photoUrls: [] as string[],
+    usefulCount: typeof value.usefulCount === "number" ? Math.max(0, Math.trunc(value.usefulCount)) : 0,
+    misleadingCount: typeof value.misleadingCount === "number" ? Math.max(0, Math.trunc(value.misleadingCount)) : 0,
   }
   if (locked && !base.own) {
     return { ...base, locked: true, kind: null, line: "", delayMin: null, platform: "", text: "", photos: [] }
@@ -104,10 +121,23 @@ function applyBoard(board: Board): { state: AppState; feed: PresentedReport[] } 
   }
   const actions: AppState["actions"] = {}
   for (const item of board.actions ?? []) {
-    if (item.reportId && (item.reaction === "confirm" || item.reaction === "resolve")) {
-      actions[item.reportId] = item.reaction
+    if (
+      item.reportId
+      && (item.reaction === "confirm" || item.reaction === "resolve" || item.reaction === "useful" || item.reaction === "misleading")
+    ) {
+      actions[item.reportId] = item.reaction as StoredReaction
     }
   }
+  const vouchers = (board.vouchers ?? []).flatMap((entry) => {
+    if (!entry || typeof entry.id !== "string" || typeof entry.code !== "string") return []
+    return [{
+      id: entry.id,
+      offerId: typeof entry.offerId === "string" ? entry.offerId : "",
+      code: entry.code,
+      points: typeof entry.points === "number" ? entry.points : 0,
+      at: typeof entry.at === "number" ? entry.at : 0,
+    }]
+  })
   const ledger = (board.ledger ?? []).filter((entry) => entry && typeof entry.id === "string").slice(0, RULES.ledgerLimit)
   return {
     state: {
@@ -116,10 +146,12 @@ function applyBoard(board: Board): { state: AppState; feed: PresentedReport[] } 
       email: typeof board.email === "string" ? board.email : "",
       role: board.role === "admin" ? "admin" : "user",
       points: typeof board.points === "number" ? Math.max(0, Math.trunc(board.points)) : 0,
+      standing: typeof board.standing === "number" ? Math.max(0, Math.trunc(board.standing)) : 0,
       ledger,
       unlocks,
       posts: [],
       actions,
+      vouchers,
       lastPostAt: typeof board.lastPostAt === "number" ? board.lastPostAt : 0,
     },
     feed: (board.reports ?? []).flatMap((report) => {
@@ -142,6 +174,7 @@ function parseAccounts(value: unknown): AccountRow[] {
       email: typeof row.email === "string" ? row.email : "",
       role,
       points: typeof row.points === "number" ? row.points : 0,
+      standing: typeof row.standing === "number" ? row.standing : 0,
     }]
   })
 }
@@ -324,7 +357,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         args.p_report_id = reportId
         args.p_photo_count = String(files.length)
       }
-      posted = await mutate("post_report", args, (board) => `You earned ${board.earned ?? 0} points.`)
+      posted = await mutate("post_report", args, (board) => translate(readLang(), "toast.earned", { n: board.earned ?? 0 }))
       return posted
     } catch (caught) {
       setError(explain(caught instanceof Error ? caught.message : "That photo could not be posted."))
@@ -341,15 +374,145 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function openStation(stationId: string): Promise<boolean> {
-    return mutate("unlock_station", { p_station_id: stationId }, () => `Opened for ${UNLOCK_MINUTES} minutes.`)
+  function redeem(offerId: string): Promise<boolean> {
+    return mutate("redeem_discount", { p_offer_id: offerId }, (board) => (
+      translate(readLang(), "toast.discount", { code: board.code ?? "" })
+    ))
   }
 
   function respond(reportId: string, reaction: Reaction): Promise<boolean> {
     return mutate("react_to_report", { p_report_id: reportId, p_reaction: reaction }, (board) => {
-      const verb = reaction === "confirm" ? "Confirmed" : "Marked resolved"
-      return `${verb}. +${board.earned ?? 0} points.`
+      if (reaction === "misleading") return translate(readLang(), "toast.misleading")
+      const earned = board.earned ?? 0
+      if (earned <= 0) return translate(readLang(), "toast.usefulSample")
+      return translate(readLang(), "toast.useful", { n: earned })
     })
+  }
+
+  function isTopic(value: string): value is ThreadTopic {
+    return value === "delay" || value === "shop" || value === "odd" || value === "general" || value === "direct"
+  }
+
+  function isScope(value: string): value is ThreadScope {
+    return value === "report" || value === "train" || value === "station" || value === "direct"
+  }
+
+  function readThreads(value: unknown): ThreadSummary[] {
+    if (!Array.isArray(value)) return []
+    return value.flatMap((item) => {
+      if (!isRecord(item) || typeof item.id !== "string") return []
+      const scope = typeof item.scope === "string" && isScope(item.scope) ? item.scope : "station"
+      const topic = typeof item.topic === "string" && isTopic(item.topic) ? item.topic : "general"
+      return [{
+        id: item.id,
+        scope,
+        stationId: typeof item.stationId === "string" ? item.stationId : "",
+        reportId: typeof item.reportId === "string" ? item.reportId : "",
+        line: typeof item.line === "string" ? item.line : "",
+        topic,
+        title: typeof item.title === "string" ? item.title : "",
+        author: typeof item.author === "string" ? item.author : "",
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
+        updatedAt: typeof item.updatedAt === "number" ? item.updatedAt : 0,
+        replies: typeof item.replies === "number" ? item.replies : 0,
+      }]
+    })
+  }
+
+  function readPosts(value: unknown): ThreadPost[] {
+    if (!Array.isArray(value)) return []
+    return value.flatMap((item) => {
+      if (!isRecord(item) || typeof item.id !== "string") return []
+      return [{
+        id: item.id,
+        author: typeof item.author === "string" ? item.author : "",
+        body: typeof item.body === "string" ? item.body : "",
+        createdAt: typeof item.createdAt === "number" ? item.createdAt : 0,
+        own: item.own === true,
+      }]
+    })
+  }
+
+  async function readTalk(fn: string, args?: Record<string, string>): Promise<Record<string, unknown> | null> {
+    try {
+      const user = await sessionUser()
+      if (!user) {
+        setPhase("auth")
+        setReady(false)
+        setError("Sign in again.")
+        return null
+      }
+      const result = await callBoard(fn, args)
+      if (result.ok === false) {
+        setError(result.error || "That thread could not be opened.")
+        return null
+      }
+      setError("")
+      return result
+    } catch (caught) {
+      setError(explain(caught instanceof Error ? caught.message : "That thread could not be opened."))
+      return null
+    }
+  }
+
+  async function listThreads(scope: "station" | "train", stationId: string, line: string, topic: string): Promise<ThreadSummary[] | null> {
+    const result = await readTalk("list_threads", {
+      p_scope: scope,
+      p_station_id: stationId,
+      p_line: line,
+      p_topic: topic,
+    })
+    return result ? readThreads(result.threads) : null
+  }
+
+  async function openThread(input: { scope: "station" | "train"; stationId: string; line: string; topic: string; title: string; body: string }): Promise<string | null> {
+    const result = await readTalk("open_thread", {
+      p_scope: input.scope,
+      p_station_id: input.stationId,
+      p_line: input.line,
+      p_topic: input.topic,
+      p_title: input.title,
+      p_body: input.body,
+    })
+    if (!result) return null
+    setToast(translate(readLang(), "toast.thread"))
+    return typeof result.threadId === "string" ? result.threadId : ""
+  }
+
+  async function loadThread(threadId: string): Promise<ThreadPost[] | null> {
+    const result = await readTalk("thread_page", { p_thread_id: threadId })
+    return result ? readPosts(result.posts) : null
+  }
+
+  async function replyThread(threadId: string, body: string): Promise<boolean> {
+    const result = await readTalk("reply_thread", { p_thread_id: threadId, p_body: body })
+    if (!result) return false
+    setToast(translate(readLang(), "toast.reply"))
+    return true
+  }
+
+  async function reportReplies(reportId: string): Promise<ThreadPost[] | null> {
+    const result = await readTalk("report_replies", { p_report_id: reportId })
+    return result ? readPosts(result.posts) : null
+  }
+
+  async function replyReport(reportId: string, body: string): Promise<boolean> {
+    const result = await readTalk("reply_report", { p_report_id: reportId, p_body: body })
+    if (!result) return false
+    setToast(translate(readLang(), "toast.reply"))
+    return true
+  }
+
+  async function listMessages(): Promise<ThreadSummary[] | null> {
+    const result = await readTalk("list_messages")
+    return result ? readThreads(result.threads) : null
+  }
+
+  async function openDirect(username: string, body: string): Promise<string | null> {
+    const result = await readTalk("open_direct", { p_username: username, p_body: body })
+    if (!result) return null
+    setToast(translate(readLang(), "toast.direct"))
+    return typeof result.threadId === "string" ? result.threadId : ""
   }
 
   function saveName(name: string): Promise<boolean> {
@@ -359,11 +522,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setError(problem)
       return Promise.resolve(false)
     }
-    return mutate("save_name", { p_author_name: handle }, () => "Username saved.")
+    return mutate("save_name", { p_author_name: handle }, () => translate(readLang(), "toast.username"))
   }
 
   function reset(): Promise<boolean> {
-    return mutate("reset_account", undefined, () => "Points are back to 30. Your username stays.")
+    return mutate("reset_account", undefined, () => translate(readLang(), "toast.reset"))
   }
 
   async function signIn(email: string, password: string): Promise<boolean> {
@@ -459,7 +622,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       setAccounts(parseAccounts(result.accounts))
       if (result.board && result.board.ok !== false) await acceptBoard(result.board)
       setError("")
-      setToast(role === "admin" ? "Admin saved." : "User saved.")
+      setToast(translate(readLang(), role === "admin" ? "toast.admin" : "toast.user"))
       return true
     } catch (caught) {
       setError(explain(caught instanceof Error ? caught.message : "That role change failed."))
@@ -478,8 +641,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     accounts,
     bootError,
     postReport,
-    openStation,
+    redeem,
     respond,
+    listThreads,
+    openThread,
+    loadThread,
+    replyThread,
+    reportReplies,
+    replyReport,
+    listMessages,
+    openDirect,
     saveName,
     reset,
     signIn,

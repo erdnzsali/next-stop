@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import { useI18n } from "./i18n.tsx"
 
 export type ThemeName = "light" | "dark"
 
@@ -30,6 +31,7 @@ export function useTheme(): ThemeName {
 
 export function ThemeButton({ floating = false }: { floating?: boolean }) {
   const theme = useTheme()
+  const { t } = useI18n()
   return (
     <button
       type="button"
@@ -38,7 +40,7 @@ export function ThemeButton({ floating = false }: { floating?: boolean }) {
       aria-pressed={theme === "dark"}
       onClick={() => applyTheme(readTheme() === "dark" ? "light" : "dark")}
     >
-      {theme === "dark" ? "Light" : "Dark"}
+      {theme === "dark" ? t("theme.light") : t("theme.dark")}
     </button>
   )
 }

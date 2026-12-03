@@ -1,6 +1,7 @@
 -- Next Stop board.
 -- Run this whole file in the Supabase SQL editor. It is safe to run again:
--- it reloads the station list, retargets sample reports, adds report photos, and sets an unlock to 30 minutes.
+-- it reloads the station list, retargets sample reports, adds report photos,
+-- and keeps reading free. Points buy a discount. A misleading vote can take points away.
 -- Sign-in is email and password. Leave Authentication → Providers → Email on,
 -- and turn Confirm email off, or a new account cannot enter the board.
 -- The first account becomes the admin. Later accounts are users and start with 30 points.
@@ -35,6 +36,12 @@ alter table public.profiles add column if not exists username text not null defa
 alter table public.profiles add column if not exists email text not null default '';
 alter table public.profiles add column if not exists role text not null default 'user';
 alter table public.profiles alter column points set default 30;
+alter table public.profiles add column if not exists standing integer not null default 0;
+alter table public.profiles drop constraint if exists profiles_standing_check;
+alter table public.profiles add constraint profiles_standing_check check (standing >= 0);
+update public.profiles
+set standing = greatest(0, points - 30)
+where standing = 0 and points > 30;
 alter table public.profiles drop constraint if exists profiles_role_check;
 alter table public.profiles add constraint profiles_role_check check (role in ('user', 'admin'));
 
@@ -77,9 +84,31 @@ create table if not exists public.ledger (
 create table if not exists public.reactions (
   user_id uuid not null references public.profiles (id) on delete cascade,
   report_id text not null references public.reports (id) on delete cascade,
-  reaction text not null check (reaction in ('confirm', 'resolve')),
+  reaction text not null check (reaction in ('confirm', 'resolve', 'useful', 'misleading')),
   primary key (user_id, report_id)
 );
+
+do $$
+declare
+  cons record;
+begin
+  for cons in
+    select con.conname
+    from pg_constraint con
+    join pg_class rel on rel.oid = con.conrelid
+    join pg_namespace nsp on nsp.oid = rel.relnamespace
+    where nsp.nspname = 'public'
+      and rel.relname = 'reactions'
+      and con.contype = 'c'
+      and pg_get_constraintdef(con.oid) ilike '%reaction%'
+  loop
+    execute format('alter table public.reactions drop constraint %I', cons.conname);
+  end loop;
+end $$;
+
+alter table public.reactions
+  add constraint reactions_reaction_check
+  check (reaction in ('confirm', 'resolve', 'useful', 'misleading'));
 
 alter table public.reports add column if not exists photo_count integer not null default 0;
 alter table public.reports drop constraint if exists reports_photo_count_range;
@@ -232,6 +261,22 @@ begin
     'email', profile.email,
     'role', profile.role,
     'points', profile.points,
+    'standing', profile.standing,
+    'vouchers', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', redemption.id::text,
+        'offerId', redemption.offer_id,
+        'code', redemption.code,
+        'points', redemption.points,
+        'at', (extract(epoch from redemption.created_at) * 1000)::bigint
+      ) order by redemption.created_at desc)
+      from (
+        select * from public.redemptions
+        where user_id = uid
+        order by created_at desc
+        limit 40
+      ) redemption
+    ), '[]'::jsonb),
     'lastPostAt', case
       when profile.last_post_at is null then 0
       else (extract(epoch from profile.last_post_at) * 1000)::bigint
@@ -275,7 +320,15 @@ begin
         'createdAt', (extract(epoch from report.created_at) * 1000)::bigint,
         'own', report.user_id = uid,
         'sample', report.sample,
-        'locked', not revealed.yes,
+        'usefulCount', (
+          select count(*)::int from public.reactions reaction_count
+          where reaction_count.report_id = report.id and reaction_count.reaction = 'useful'
+        ),
+        'misleadingCount', (
+          select count(*)::int from public.reactions reaction_count
+          where reaction_count.report_id = report.id and reaction_count.reaction = 'misleading'
+        ),
+        'locked', false,
         'kind', case when revealed.yes then report.kind else null end,
         'line', case when revealed.yes then report.line else '' end,
         'delayMin', case when revealed.yes then report.delay_min else null end,
@@ -295,12 +348,7 @@ begin
       ) order by report.created_at desc, report.id)
       from public.reports report
       cross join lateral (
-        select coalesce(report.user_id = uid, false) or exists (
-          select 1 from public.unlocks unlock
-          where unlock.user_id = uid
-            and unlock.station_id = report.station_id
-            and unlock.until > now()
-        ) as yes
+        select true as yes
       ) revealed
       where report.sample or report.created_at > now() - interval '14 days'
     ), '[]'::jsonb)
@@ -442,6 +490,7 @@ begin
 
   update public.profiles
   set points = points + earned,
+      standing = standing + earned,
       last_post_at = now()
   where id = uid;
 
@@ -459,45 +508,11 @@ language plpgsql
 security definer
 set search_path = public
 as $$
-declare
-  uid uuid := auth.uid();
-  profile public.profiles%rowtype;
-  station_name text;
-  open_until timestamptz;
 begin
-  if uid is null then
+  if auth.uid() is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
   end if;
-
-  insert into public.profiles (id) values (uid) on conflict (id) do nothing;
-  select * into profile from public.profiles where id = uid for update;
-  select stations.name into station_name from public.stations where stations.id = p_station_id;
-  if station_name is null then
-    return jsonb_build_object('ok', false, 'error', 'Unknown station.');
-  end if;
-
-  if exists (
-    select 1 from public.unlocks
-    where user_id = uid and station_id = p_station_id and until > now()
-  ) then
-    return jsonb_build_object('ok', false, 'error', 'This station is already open.');
-  end if;
-
-  if profile.points < 8 then
-    return jsonb_build_object('ok', false, 'error', 'You need ' || (8 - profile.points) || ' more points.');
-  end if;
-
-  open_until := now() + interval '30 minutes';
-  insert into public.unlocks (user_id, station_id, until)
-  values (uid, p_station_id, open_until)
-  on conflict (user_id, station_id) do update set until = excluded.until;
-
-  update public.profiles set points = points - 8 where id = uid;
-  insert into public.ledger (user_id, delta, reason, detail)
-  values (uid, -8, 'Opened ' || station_name, '30 minutes of reports');
-  perform public.trim_ledger(uid);
-
-  return jsonb_build_object('ok', true, 'board', public.my_board());
+  return jsonb_build_object('ok', false, 'error', 'Stations stay open. Spend points on a discount.');
 end;
 $$;
 
@@ -511,49 +526,105 @@ declare
   uid uuid := auth.uid();
   report public.reports%rowtype;
   station_name text;
-  earned integer;
+  useful_so_far integer := 0;
+  misleading_so_far integer := 0;
+  author_delta integer := 0;
+  voter_delta integer := 0;
+  author_points integer;
+  author_standing integer;
+  voter_points integer;
+  applied_author integer := 0;
+  applied_voter integer := 0;
+  first_id uuid;
+  second_id uuid;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
   end if;
-  if p_reaction not in ('confirm', 'resolve') then
+  if p_reaction not in ('useful', 'misleading') then
     return jsonb_build_object('ok', false, 'error', 'Unknown response.');
   end if;
 
   insert into public.profiles (id) values (uid) on conflict (id) do nothing;
-  perform 1 from public.profiles where id = uid for update;
-
-  select * into report from public.reports where id = p_report_id;
+  select * into report from public.reports where id = p_report_id for update;
   if not found or report.user_id = uid then
     return jsonb_build_object('ok', false, 'error', 'You can only respond to someone else''s report.');
   end if;
   if exists (select 1 from public.reactions where user_id = uid and report_id = p_report_id) then
     return jsonb_build_object('ok', false, 'error', 'You already responded to this report.');
   end if;
-  if not exists (
-    select 1 from public.unlocks
-    where user_id = uid and station_id = report.station_id and until > now()
-  ) then
-    return jsonb_build_object('ok', false, 'error', 'Open this station before responding.');
-  end if;
 
   select stations.name into station_name from public.stations where stations.id = report.station_id;
-  earned := case when p_reaction = 'confirm' then 2 else 1 end;
-  insert into public.reactions (user_id, report_id, reaction) values (uid, p_report_id, p_reaction);
-  update public.profiles set points = points + earned where id = uid;
-  insert into public.ledger (user_id, delta, reason, detail)
-  values (
-    uid,
-    earned,
-    case
-      when p_reaction = 'confirm' then 'Confirmed a report at ' || coalesce(station_name, 'a station')
-      else 'Marked a report resolved at ' || coalesce(station_name, 'a station')
-    end,
-    ''
-  );
-  perform public.trim_ledger(uid);
 
-  return jsonb_build_object('ok', true, 'earned', earned, 'board', public.my_board());
+  if report.sample or report.user_id is null then
+    insert into public.reactions (user_id, report_id, reaction) values (uid, p_report_id, p_reaction);
+    return jsonb_build_object('ok', true, 'earned', 0, 'board', public.my_board());
+  end if;
+
+  if report.user_id < uid then
+    first_id := report.user_id;
+    second_id := uid;
+  else
+    first_id := uid;
+    second_id := report.user_id;
+  end if;
+  perform 1 from public.profiles where id = first_id for update;
+  perform 1 from public.profiles where id = second_id for update;
+
+  select count(*) into useful_so_far
+  from public.reactions where report_id = p_report_id and reaction = 'useful';
+  select count(*) into misleading_so_far
+  from public.reactions where report_id = p_report_id and reaction = 'misleading';
+
+  insert into public.reactions (user_id, report_id, reaction) values (uid, p_report_id, p_reaction);
+
+  if p_reaction = 'useful' then
+    voter_delta := 1;
+    if useful_so_far < 10 then
+      author_delta := 1;
+    end if;
+  elsif misleading_so_far < 10 then
+    author_delta := -2;
+  end if;
+
+  if voter_delta <> 0 then
+    select points into voter_points from public.profiles where id = uid;
+    applied_voter := greatest(0, voter_points + voter_delta) - voter_points;
+    update public.profiles
+    set points = greatest(0, points + voter_delta),
+        standing = greatest(0, standing + voter_delta)
+    where id = uid;
+    if applied_voter <> 0 then
+      insert into public.ledger (user_id, delta, reason, detail)
+      values (uid, applied_voter, 'Useful vote', coalesce(station_name, ''));
+      perform public.trim_ledger(uid);
+    end if;
+  end if;
+
+  if author_delta <> 0 then
+    select points, standing into author_points, author_standing
+    from public.profiles where id = report.user_id;
+    applied_author := greatest(0, author_points + author_delta) - author_points;
+    update public.profiles
+    set points = greatest(0, points + author_delta),
+        standing = greatest(0, standing + author_delta)
+    where id = report.user_id;
+    if applied_author <> 0 or greatest(0, author_standing + author_delta) <> author_standing then
+      insert into public.ledger (user_id, delta, reason, detail)
+      values (
+        report.user_id,
+        applied_author,
+        case
+          when p_reaction = 'useful' then 'A useful vote on your report'
+          else 'A misleading vote on your report'
+        end,
+        coalesce(station_name, '')
+      );
+      perform public.trim_ledger(report.user_id);
+    end if;
+  end if;
+
+  return jsonb_build_object('ok', true, 'earned', applied_voter, 'board', public.my_board());
 end;
 $$;
 
@@ -605,8 +676,15 @@ begin
     and name like uid::text || '/%';
   delete from public.reactions where user_id = uid;
   delete from public.unlocks where user_id = uid;
+  delete from public.threads where author_id = uid;
+  delete from public.thread_posts where user_id = uid;
+  delete from public.thread_members where user_id = uid;
+  delete from public.threads as thread
+  where thread.scope = 'direct'
+    and (select count(*) from public.thread_members member where member.thread_id = thread.id) < 2;
+  delete from public.redemptions where user_id = uid;
   delete from public.ledger where user_id = uid;
-  update public.profiles set points = 30, last_post_at = null where id = uid;
+  update public.profiles set points = 30, standing = 0, last_post_at = null where id = uid;
   insert into public.ledger (user_id, delta, reason, detail)
   values (uid, 30, 'Starting points', 'New account');
   return jsonb_build_object('ok', true, 'board', public.my_board());
@@ -627,7 +705,8 @@ as $$
         'username', p.username,
         'email', p.email,
         'role', p.role,
-        'points', p.points
+        'points', p.points,
+        'standing', p.standing
       )
       order by case when p.role = 'admin' then 0 else 1 end, p.username, p.email
     ),
@@ -756,10 +835,6 @@ begin
   select exists (
     select 1
     from public.reports report
-    join public.unlocks unlock
-      on unlock.station_id = report.station_id
-     and unlock.user_id = auth.uid()
-     and unlock.until > now()
     where report.photo_count > 0
       and report.user_id::text = split_part(object_name, '/', 1)
       and report.id = split_part(object_name, '/', 2)
@@ -815,6 +890,630 @@ grant execute on function public.save_name(text) to authenticated;
 grant execute on function public.reset_account() to authenticated;
 grant execute on function public.list_accounts() to authenticated;
 grant execute on function public.set_account_role(text, text) to authenticated;
+
+create table if not exists public.redemptions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  offer_id text not null,
+  code text not null,
+  points integer not null check (points > 0),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.threads (
+  id uuid primary key default gen_random_uuid(),
+  scope text not null check (scope in ('report', 'train', 'station', 'direct')),
+  station_id text references public.stations (id),
+  report_id text references public.reports (id) on delete cascade,
+  line text not null default '',
+  topic text not null default 'general' check (topic in ('delay', 'shop', 'odd', 'general', 'direct')),
+  title text not null,
+  author_id uuid references public.profiles (id) on delete set null,
+  author text not null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (char_length(title) between 1 and 80),
+  check (char_length(line) <= 24)
+);
+
+create table if not exists public.thread_posts (
+  id uuid primary key default gen_random_uuid(),
+  thread_id uuid not null references public.threads (id) on delete cascade,
+  user_id uuid references public.profiles (id) on delete set null,
+  author text not null,
+  body text not null,
+  created_at timestamptz not null default now(),
+  check (char_length(body) between 1 and 500)
+);
+
+create table if not exists public.thread_members (
+  thread_id uuid not null references public.threads (id) on delete cascade,
+  user_id uuid not null references public.profiles (id) on delete cascade,
+  primary key (thread_id, user_id)
+);
+
+create index if not exists redemptions_user_idx on public.redemptions (user_id, created_at desc);
+create index if not exists threads_station_idx on public.threads (station_id, updated_at desc);
+create index if not exists threads_line_idx on public.threads (lower(line), updated_at desc);
+create index if not exists threads_report_idx on public.threads (report_id);
+create index if not exists thread_posts_thread_idx on public.thread_posts (thread_id, created_at);
+
+alter table public.redemptions enable row level security;
+alter table public.threads enable row level security;
+alter table public.thread_posts enable row level security;
+alter table public.thread_members enable row level security;
+
+revoke all on table public.redemptions from anon, authenticated;
+revoke all on table public.threads from anon, authenticated;
+revoke all on table public.thread_posts from anon, authenticated;
+revoke all on table public.thread_members from anon, authenticated;
+
+create or replace function public.redeem_discount(p_offer_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  profile public.profiles%rowtype;
+  cost integer;
+  token text;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+
+  cost := case p_offer_id
+    when 'coffee' then 25
+    when 'bakery' then 25
+    when 'kiosk' then 25
+    when 'snack' then 50
+    when 'train-coffee' then 50
+    when 'train-snack' then 75
+    else null
+  end;
+  if cost is null then
+    return jsonb_build_object('ok', false, 'error', 'Unknown discount.');
+  end if;
+
+  insert into public.profiles (id) values (uid) on conflict (id) do nothing;
+  select * into profile from public.profiles where id = uid for update;
+  if profile.points < cost then
+    return jsonb_build_object('ok', false, 'error', 'You need ' || (cost - profile.points) || ' more points.');
+  end if;
+
+  token := upper(substr(md5(gen_random_uuid()::text), 1, 8));
+  insert into public.redemptions (user_id, offer_id, code, points)
+  values (uid, p_offer_id, token, cost);
+  update public.profiles set points = points - cost where id = uid;
+  insert into public.ledger (user_id, delta, reason, detail)
+  values (uid, -cost, 'Redeemed a discount', p_offer_id || ' · ' || token);
+  perform public.trim_ledger(uid);
+
+  return jsonb_build_object('ok', true, 'code', token, 'board', public.my_board());
+end;
+$$;
+
+create or replace function public.talk_handle(uid uuid)
+returns text
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  handle text;
+begin
+  select lower(trim(coalesce(username, ''))) into handle from public.profiles where id = uid;
+  if handle !~ '^[a-z0-9_]{3,20}$' then
+    return '';
+  end if;
+  return handle;
+end;
+$$;
+
+create or replace function public.talk_wait(uid uuid)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select exists (
+    select 1 from public.thread_posts
+    where user_id = uid and created_at > now() - interval '5 seconds'
+  );
+$$;
+
+create or replace function public.thread_json(thread public.threads, replies integer)
+returns jsonb
+language sql
+stable
+as $$
+  select jsonb_build_object(
+    'id', thread.id::text,
+    'scope', thread.scope,
+    'stationId', coalesce(thread.station_id, ''),
+    'reportId', coalesce(thread.report_id, ''),
+    'line', thread.line,
+    'topic', thread.topic,
+    'title', thread.title,
+    'author', thread.author,
+    'createdAt', (extract(epoch from thread.created_at) * 1000)::bigint,
+    'updatedAt', (extract(epoch from thread.updated_at) * 1000)::bigint,
+    'replies', replies
+  );
+$$;
+
+create or replace function public.list_threads(
+  p_scope text,
+  p_station_id text,
+  p_line text,
+  p_topic text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  clean_line text := trim(coalesce(p_line, ''));
+  clean_topic text := trim(coalesce(p_topic, ''));
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  if p_scope not in ('station', 'train') then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+  if p_scope = 'station' and not exists (select 1 from public.stations where id = p_station_id) then
+    return jsonb_build_object('ok', false, 'error', 'Unknown station.');
+  end if;
+  if p_scope = 'train' and (char_length(clean_line) < 2 or char_length(clean_line) > 24) then
+    return jsonb_build_object('ok', false, 'error', 'Keep the line name short.');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'threads', coalesce((
+      select jsonb_agg(public.thread_json(thread, reply_count.total) order by thread.updated_at desc)
+      from public.threads thread
+      cross join lateral (
+        select count(*)::int as total
+        from public.thread_posts post
+        where post.thread_id = thread.id
+      ) reply_count
+      where thread.scope = p_scope
+        and (p_scope <> 'station' or thread.station_id = p_station_id)
+        and (p_scope <> 'train' or lower(thread.line) = lower(clean_line))
+        and (clean_topic = '' or thread.topic = clean_topic)
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.thread_page(p_thread_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  thread public.threads%rowtype;
+  thread_uuid uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  begin
+    thread_uuid := p_thread_id::uuid;
+  exception when invalid_text_representation then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end;
+  select * into thread from public.threads where id = thread_uuid;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+  if thread.scope = 'direct' and not exists (
+    select 1 from public.thread_members member
+    where member.thread_id = thread.id and member.user_id = uid
+  ) then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'thread', public.thread_json(thread, (
+      select count(*)::int from public.thread_posts post where post.thread_id = thread.id
+    )),
+    'posts', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', post.id::text,
+        'author', post.author,
+        'body', post.body,
+        'createdAt', (extract(epoch from post.created_at) * 1000)::bigint,
+        'own', post.user_id = uid
+      ) order by post.created_at, post.id)
+      from public.thread_posts post
+      where post.thread_id = thread.id
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.open_thread(
+  p_scope text,
+  p_station_id text,
+  p_line text,
+  p_topic text,
+  p_title text,
+  p_body text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  handle text;
+  clean_title text := trim(regexp_replace(coalesce(p_title, ''), '\s+', ' ', 'g'));
+  clean_body text := trim(coalesce(p_body, ''));
+  clean_line text := trim(coalesce(p_line, ''));
+  clean_topic text := trim(coalesce(p_topic, ''));
+  station_name text;
+  thread_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  if p_scope not in ('station', 'train') then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+  handle := public.talk_handle(uid);
+  if handle = '' then
+    return jsonb_build_object('ok', false, 'error', 'Choose a username before you post.');
+  end if;
+  if public.talk_wait(uid) then
+    return jsonb_build_object('ok', false, 'error', 'Wait a few seconds before the next reply.');
+  end if;
+  if char_length(clean_title) < 4 then
+    return jsonb_build_object('ok', false, 'error', 'Use a title of at least 4 characters.');
+  end if;
+  if char_length(clean_title) > 80 then
+    return jsonb_build_object('ok', false, 'error', 'Keep the title under 80 characters.');
+  end if;
+  if char_length(clean_body) < 2 then
+    return jsonb_build_object('ok', false, 'error', 'Write at least 2 characters.');
+  end if;
+  if char_length(clean_body) > 500 then
+    return jsonb_build_object('ok', false, 'error', 'Keep it under 500 characters.');
+  end if;
+  if clean_topic not in ('delay', 'shop', 'odd', 'general') then
+    return jsonb_build_object('ok', false, 'error', 'Choose what you saw.');
+  end if;
+
+  if p_scope = 'station' then
+    select stations.name into station_name from public.stations where stations.id = p_station_id;
+    if station_name is null then
+      return jsonb_build_object('ok', false, 'error', 'Unknown station.');
+    end if;
+    clean_line := '';
+  else
+    if char_length(clean_line) < 2 or char_length(clean_line) > 24 then
+      return jsonb_build_object('ok', false, 'error', 'Keep the line name short.');
+    end if;
+    if coalesce(p_station_id, '') <> '' and not exists (select 1 from public.stations where id = p_station_id) then
+      p_station_id := '';
+    end if;
+  end if;
+
+  insert into public.threads (scope, station_id, line, topic, title, author_id, author)
+  values (
+    p_scope,
+    nullif(p_station_id, ''),
+    clean_line,
+    clean_topic,
+    clean_title,
+    uid,
+    handle
+  )
+  returning id into thread_id;
+
+  insert into public.thread_posts (thread_id, user_id, author, body)
+  values (thread_id, uid, handle, clean_body);
+
+  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+end;
+$$;
+
+create or replace function public.reply_thread(p_thread_id text, p_body text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  handle text;
+  thread public.threads%rowtype;
+  thread_uuid uuid;
+  clean_body text := trim(coalesce(p_body, ''));
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  handle := public.talk_handle(uid);
+  if handle = '' then
+    return jsonb_build_object('ok', false, 'error', 'Choose a username before you post.');
+  end if;
+  if public.talk_wait(uid) then
+    return jsonb_build_object('ok', false, 'error', 'Wait a few seconds before the next reply.');
+  end if;
+  if char_length(clean_body) < 2 then
+    return jsonb_build_object('ok', false, 'error', 'Write at least 2 characters.');
+  end if;
+  if char_length(clean_body) > 500 then
+    return jsonb_build_object('ok', false, 'error', 'Keep it under 500 characters.');
+  end if;
+  begin
+    thread_uuid := p_thread_id::uuid;
+  exception when invalid_text_representation then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end;
+  select * into thread from public.threads where id = thread_uuid for update;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+  if thread.scope = 'direct' and not exists (
+    select 1 from public.thread_members member
+    where member.thread_id = thread.id and member.user_id = uid
+  ) then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+
+  insert into public.thread_posts (thread_id, user_id, author, body)
+  values (thread.id, uid, handle, clean_body);
+  update public.threads set updated_at = now() where id = thread.id;
+  return jsonb_build_object('ok', true);
+end;
+$$;
+
+create or replace function public.report_replies(p_report_id text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  thread_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  if not exists (select 1 from public.reports where id = p_report_id) then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+  select id into thread_id
+  from public.threads
+  where scope = 'report' and report_id = p_report_id
+  order by created_at
+  limit 1;
+
+  return jsonb_build_object(
+    'ok', true,
+    'threadId', coalesce(thread_id::text, ''),
+    'posts', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', post.id::text,
+        'author', post.author,
+        'body', post.body,
+        'createdAt', (extract(epoch from post.created_at) * 1000)::bigint,
+        'own', post.user_id = uid
+      ) order by post.created_at, post.id)
+      from public.thread_posts post
+      where post.thread_id = thread_id
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.reply_report(p_report_id text, p_body text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  handle text;
+  report public.reports%rowtype;
+  clean_body text := trim(coalesce(p_body, ''));
+  thread_id uuid;
+  title text;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  handle := public.talk_handle(uid);
+  if handle = '' then
+    return jsonb_build_object('ok', false, 'error', 'Choose a username before you post.');
+  end if;
+  if public.talk_wait(uid) then
+    return jsonb_build_object('ok', false, 'error', 'Wait a few seconds before the next reply.');
+  end if;
+  if char_length(clean_body) < 2 then
+    return jsonb_build_object('ok', false, 'error', 'Write at least 2 characters.');
+  end if;
+  if char_length(clean_body) > 500 then
+    return jsonb_build_object('ok', false, 'error', 'Keep it under 500 characters.');
+  end if;
+  select * into report from public.reports where id = p_report_id;
+  if not found then
+    return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
+  end if;
+
+  select id into thread_id
+  from public.threads
+  where scope = 'report' and report_id = p_report_id
+  order by created_at
+  limit 1
+  for update;
+
+  if thread_id is null then
+    title := case when char_length(clean_body) >= 4 then left(clean_body, 80) else 'Note' end;
+    insert into public.threads (scope, station_id, report_id, line, topic, title, author_id, author)
+    values ('report', report.station_id, report.id, report.line, 'general', title, uid, handle)
+    returning id into thread_id;
+  end if;
+
+  insert into public.thread_posts (thread_id, user_id, author, body)
+  values (thread_id, uid, handle, clean_body);
+  update public.threads set updated_at = now() where id = thread_id;
+  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+end;
+$$;
+
+create or replace function public.list_messages()
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+
+  return jsonb_build_object(
+    'ok', true,
+    'threads', coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'id', thread.id::text,
+          'scope', thread.scope,
+          'stationId', '',
+          'reportId', '',
+          'line', '',
+          'topic', 'direct',
+          'title', coalesce(other_profile.username, thread.title),
+          'author', coalesce(other_profile.username, thread.author),
+          'createdAt', (extract(epoch from thread.created_at) * 1000)::bigint,
+          'updatedAt', (extract(epoch from thread.updated_at) * 1000)::bigint,
+          'replies', (
+            select count(*)::int from public.thread_posts post where post.thread_id = thread.id
+          )
+        )
+        order by thread.updated_at desc
+      )
+      from public.threads thread
+      join public.thread_members mine
+        on mine.thread_id = thread.id and mine.user_id = uid
+      left join public.thread_members other_member
+        on other_member.thread_id = thread.id and other_member.user_id <> uid
+      left join public.profiles other_profile on other_profile.id = other_member.user_id
+      where thread.scope = 'direct'
+    ), '[]'::jsonb)
+  );
+end;
+$$;
+
+create or replace function public.open_direct(p_username text, p_body text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  uid uuid := auth.uid();
+  handle text;
+  other_name text := lower(trim(coalesce(p_username, '')));
+  other_id uuid;
+  clean_body text := trim(coalesce(p_body, ''));
+  thread_id uuid;
+begin
+  if uid is null then
+    return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
+  end if;
+  handle := public.talk_handle(uid);
+  if handle = '' then
+    return jsonb_build_object('ok', false, 'error', 'Choose a username before you post.');
+  end if;
+  if other_name = handle then
+    return jsonb_build_object('ok', false, 'error', 'You cannot message yourself.');
+  end if;
+  if public.talk_wait(uid) then
+    return jsonb_build_object('ok', false, 'error', 'Wait a few seconds before the next reply.');
+  end if;
+  if char_length(clean_body) < 2 then
+    return jsonb_build_object('ok', false, 'error', 'Write at least 2 characters.');
+  end if;
+  if char_length(clean_body) > 500 then
+    return jsonb_build_object('ok', false, 'error', 'Keep it under 500 characters.');
+  end if;
+
+  select id into other_id
+  from public.profiles
+  where username <> '' and lower(username) = other_name;
+  if other_id is null then
+    return jsonb_build_object('ok', false, 'error', 'No account uses that username.');
+  end if;
+
+  select thread.id into thread_id
+  from public.threads thread
+  where thread.scope = 'direct'
+    and exists (
+      select 1 from public.thread_members member
+      where member.thread_id = thread.id and member.user_id = uid
+    )
+    and exists (
+      select 1 from public.thread_members member
+      where member.thread_id = thread.id and member.user_id = other_id
+    )
+  order by thread.updated_at desc
+  limit 1;
+
+  if thread_id is null then
+    insert into public.threads (scope, topic, title, author_id, author)
+    values ('direct', 'direct', other_name, uid, handle)
+    returning id into thread_id;
+    insert into public.thread_members (thread_id, user_id) values (thread_id, uid), (thread_id, other_id);
+  end if;
+
+  insert into public.thread_posts (thread_id, user_id, author, body)
+  values (thread_id, uid, handle, clean_body);
+  update public.threads set updated_at = now() where id = thread_id;
+  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+end;
+$$;
+
+revoke all on function public.redeem_discount(text) from public, anon, authenticated;
+revoke all on function public.talk_handle(uuid) from public, anon, authenticated;
+revoke all on function public.talk_wait(uuid) from public, anon, authenticated;
+revoke all on function public.thread_json(public.threads, integer) from public, anon, authenticated;
+revoke all on function public.list_threads(text, text, text, text) from public, anon, authenticated;
+revoke all on function public.thread_page(text) from public, anon, authenticated;
+revoke all on function public.open_thread(text, text, text, text, text, text) from public, anon, authenticated;
+revoke all on function public.reply_thread(text, text) from public, anon, authenticated;
+revoke all on function public.report_replies(text) from public, anon, authenticated;
+revoke all on function public.reply_report(text, text) from public, anon, authenticated;
+revoke all on function public.list_messages() from public, anon, authenticated;
+revoke all on function public.open_direct(text, text) from public, anon, authenticated;
+
+grant execute on function public.redeem_discount(text) to authenticated;
+grant execute on function public.list_threads(text, text, text, text) to authenticated;
+grant execute on function public.thread_page(text) to authenticated;
+grant execute on function public.open_thread(text, text, text, text, text, text) to authenticated;
+grant execute on function public.reply_thread(text, text) to authenticated;
+grant execute on function public.report_replies(text) to authenticated;
+grant execute on function public.reply_report(text, text) to authenticated;
+grant execute on function public.list_messages() to authenticated;
+grant execute on function public.open_direct(text, text) to authenticated;
 
 -- STATIONS:BEGIN
 -- Generated from db-stations 5.0.2. Regenerate with npm run stations.

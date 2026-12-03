@@ -4,6 +4,8 @@ export type Route =
   | { name: "post"; stationId: string }
   | { name: "wallet" }
   | { name: "admin" }
+  | { name: "messages"; to: string }
+  | { name: "train"; line: string; stationId: string }
 
 export function parseHash(hash: string): Route {
   const raw = hash.replace(/^#/, "")
@@ -19,5 +21,16 @@ export function parseHash(hash: string): Route {
   }
   if (parts[0] === "wallet") return { name: "wallet" }
   if (parts[0] === "admin") return { name: "admin" }
+  if (parts[0] === "messages") {
+    return { name: "messages", to: new URLSearchParams(query).get("to") ?? "" }
+  }
+  if (parts[0] === "train") {
+    const params = new URLSearchParams(query)
+    return {
+      name: "train",
+      line: params.get("line") ?? "",
+      stationId: params.get("station") ?? "",
+    }
+  }
   return { name: "home" }
 }

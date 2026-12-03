@@ -1164,7 +1164,7 @@ declare
   clean_line text := trim(coalesce(p_line, ''));
   clean_topic text := trim(coalesce(p_topic, ''));
   station_name text;
-  thread_id uuid;
+  found_thread uuid;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
@@ -1220,12 +1220,12 @@ begin
     uid,
     handle
   )
-  returning id into thread_id;
+  returning id into found_thread;
 
   insert into public.thread_posts (thread_id, user_id, author, body)
-  values (thread_id, uid, handle, clean_body);
+  values (found_thread, uid, handle, clean_body);
 
-  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+  return jsonb_build_object('ok', true, 'threadId', found_thread::text);
 end;
 $$;
 
@@ -1289,7 +1289,7 @@ set search_path = public
 as $$
 declare
   uid uuid := auth.uid();
-  thread_id uuid;
+  found_thread uuid;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
@@ -1297,15 +1297,15 @@ begin
   if not exists (select 1 from public.reports where id = p_report_id) then
     return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
   end if;
-  select id into thread_id
+  select threads.id into found_thread
   from public.threads
-  where scope = 'report' and report_id = p_report_id
-  order by created_at
+  where threads.scope = 'report' and threads.report_id = p_report_id
+  order by threads.created_at
   limit 1;
 
   return jsonb_build_object(
     'ok', true,
-    'threadId', coalesce(thread_id::text, ''),
+    'threadId', coalesce(found_thread::text, ''),
     'posts', coalesce((
       select jsonb_agg(jsonb_build_object(
         'id', post.id::text,
@@ -1315,7 +1315,7 @@ begin
         'own', post.user_id = uid
       ) order by post.created_at, post.id)
       from public.thread_posts post
-      where post.thread_id = thread_id
+      where post.thread_id = found_thread
     ), '[]'::jsonb)
   );
 end;
@@ -1332,8 +1332,8 @@ declare
   handle text;
   report public.reports%rowtype;
   clean_body text := trim(coalesce(p_body, ''));
-  thread_id uuid;
-  title text;
+  found_thread uuid;
+  note_title text;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
@@ -1356,24 +1356,24 @@ begin
     return jsonb_build_object('ok', false, 'error', 'That thread could not be opened.');
   end if;
 
-  select id into thread_id
+  select threads.id into found_thread
   from public.threads
-  where scope = 'report' and report_id = p_report_id
-  order by created_at
+  where threads.scope = 'report' and threads.report_id = p_report_id
+  order by threads.created_at
   limit 1
   for update;
 
-  if thread_id is null then
-    title := case when char_length(clean_body) >= 4 then left(clean_body, 80) else 'Note' end;
+  if found_thread is null then
+    note_title := case when char_length(clean_body) >= 4 then left(clean_body, 80) else 'Note' end;
     insert into public.threads (scope, station_id, report_id, line, topic, title, author_id, author)
-    values ('report', report.station_id, report.id, report.line, 'general', title, uid, handle)
-    returning id into thread_id;
+    values ('report', report.station_id, report.id, report.line, 'general', note_title, uid, handle)
+    returning id into found_thread;
   end if;
 
   insert into public.thread_posts (thread_id, user_id, author, body)
-  values (thread_id, uid, handle, clean_body);
-  update public.threads set updated_at = now() where id = thread_id;
-  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+  values (found_thread, uid, handle, clean_body);
+  update public.threads set updated_at = now() where id = found_thread;
+  return jsonb_build_object('ok', true, 'threadId', found_thread::text);
 end;
 $$;
 
@@ -1435,7 +1435,7 @@ declare
   other_name text := lower(trim(coalesce(p_username, '')));
   other_id uuid;
   clean_body text := trim(coalesce(p_body, ''));
-  thread_id uuid;
+  found_thread uuid;
 begin
   if uid is null then
     return jsonb_build_object('ok', false, 'error', 'Sign in failed. Refresh and try again.');
@@ -1464,7 +1464,7 @@ begin
     return jsonb_build_object('ok', false, 'error', 'No account uses that username.');
   end if;
 
-  select thread.id into thread_id
+  select thread.id into found_thread
   from public.threads thread
   where thread.scope = 'direct'
     and exists (
@@ -1478,17 +1478,17 @@ begin
   order by thread.updated_at desc
   limit 1;
 
-  if thread_id is null then
+  if found_thread is null then
     insert into public.threads (scope, topic, title, author_id, author)
     values ('direct', 'direct', other_name, uid, handle)
-    returning id into thread_id;
-    insert into public.thread_members (thread_id, user_id) values (thread_id, uid), (thread_id, other_id);
+    returning id into found_thread;
+    insert into public.thread_members (thread_id, user_id) values (found_thread, uid), (found_thread, other_id);
   end if;
 
   insert into public.thread_posts (thread_id, user_id, author, body)
-  values (thread_id, uid, handle, clean_body);
-  update public.threads set updated_at = now() where id = thread_id;
-  return jsonb_build_object('ok', true, 'threadId', thread_id::text);
+  values (found_thread, uid, handle, clean_body);
+  update public.threads set updated_at = now() where id = found_thread;
+  return jsonb_build_object('ok', true, 'threadId', found_thread::text);
 end;
 $$;
 

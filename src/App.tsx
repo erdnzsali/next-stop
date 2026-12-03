@@ -99,7 +99,7 @@ export function App({ route }: { route: Route }) {
         <CornerTools />
         <main id="main" className="sheet wrap">
           <p className="eyebrow">{t("brand.tag")}</p>
-          <h1>Next Stop</h1>
+          <h1 translate="no">Next Stop</h1>
           <p role="alert">{localizeMessage(lang, bootError)}</p>
         </main>
       </>
@@ -112,7 +112,7 @@ export function App({ route }: { route: Route }) {
         <CornerTools />
         <main id="main" className="sheet wrap">
           <p className="eyebrow">{t("brand.tag")}</p>
-          <h1>Next Stop</h1>
+          <h1 translate="no">Next Stop</h1>
           <p>{t("auth.opening")}</p>
         </main>
       </>
@@ -135,7 +135,7 @@ export function App({ route }: { route: Route }) {
         {route.name === "train" ? <TrainBoard line={route.line} stationId={route.stationId} /> : null}
       </main>
       <footer className="wrap colophon">{t("footer")}</footer>
-      <div id="toast" role="status" hidden={!toast}>{toast}</div>
+      <div id="toast" role="status" aria-live="polite" hidden={!toast}>{toast}</div>
     </>
   )
 }
@@ -151,7 +151,7 @@ function Header({ route }: { route: Route }) {
         <Link className="brand" href="/">
           <span className="brand-mark" aria-hidden="true" />
           <span>
-            <strong>Next Stop</strong>
+            <strong translate="no">Next Stop</strong>
             <small>{t("brand.tag")}</small>
           </span>
         </Link>
@@ -211,7 +211,7 @@ function AuthScreen() {
         <form id="auth-form" className="form-grid" onSubmit={onSubmit}>
           <label>
             {t("auth.email")}
-            <input id="email" name="email" type="email" autoComplete="email" required />
+            <input id="email" name="email" type="email" autoComplete="email" spellCheck={false} required />
           </label>
           <label>
             {t("auth.password")}
@@ -220,7 +220,7 @@ function AuthScreen() {
           {mode === "up" ? (
             <label>
               {t("auth.username")}
-              <input id="username" name="username" autoComplete="username" maxLength={20} required />
+              <input id="username" name="username" autoComplete="username" spellCheck={false} maxLength={20} required />
             </label>
           ) : null}
           {error ? <p id="form-error" role="alert">{localizeMessage(lang, error)}</p> : null}
@@ -260,7 +260,7 @@ function UsernameScreen() {
         <form id="username-form" className="form-grid" onSubmit={onSubmit}>
           <label>
             {t("auth.username")}
-            <input id="username" name="username" autoComplete="username" maxLength={20} required />
+            <input id="username" name="username" autoComplete="username" spellCheck={false} maxLength={20} required />
           </label>
           {error ? <p role="alert">{localizeMessage(lang, error)}</p> : null}
           <button type="submit">{t("username.save")}</button>
@@ -291,7 +291,6 @@ function HomePage() {
     <div className="wrap">
       <div className="intro">
         <div>
-          <p className="eyebrow">{t("brand.tag")}</p>
           <h1>{t("home.title")}</h1>
           <p className="lede">{t("home.lede")}</p>
         </div>
@@ -309,6 +308,9 @@ function HomePage() {
               <input
                 id="search"
                 type="search"
+                autoComplete="off"
+                spellCheck={false}
+                enterKeyHint="search"
                 placeholder={t("home.searchPh")}
                 onInput={(event) => setQuery(event.currentTarget.value)}
               />
@@ -524,7 +526,7 @@ function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
       <div className={`photo-grid count-${Math.min(urls.length, 4)}`}>
         {urls.map((url, index) => (
           <button key={url} type="button" className="photo-tile" onClick={() => setOpen(index)}>
-            <img src={url} alt={t("card.photo", { n: index + 1, total: urls.length })} />
+            <img src={url} width={1600} height={1200} loading="lazy" alt={t("card.photo", { n: index + 1, total: urls.length })} />
           </button>
         ))}
       </div>
@@ -537,7 +539,7 @@ function ReportPhotos({ urls, count }: { urls: string[]; count: number }) {
         }}
       >
         {open != null && urls[open] ? (
-          <img src={urls[open]} alt={t("card.photo", { n: open + 1, total: urls.length })} />
+          <img src={urls[open]} width={1600} height={1200} alt={t("card.photo", { n: open + 1, total: urls.length })} />
         ) : null}
         <form method="dialog">
           <button type="submit" className="secondary">{t("card.close")}</button>
@@ -558,7 +560,7 @@ function PhotoPreviews({ photos, onRemove }: { photos: File[]; onRemove: (index:
     <div className={`photo-grid count-${Math.min(photos.length, 4)}`}>
       {photos.map((file, index) => (
         <figure key={`${file.name}-${file.lastModified}-${index}`} className="photo-preview">
-          <img src={urls[index]} alt="" />
+          <img src={urls[index]} width={1600} height={1200} alt="" />
           <button type="button" className="secondary" aria-label={t("card.remove", { n: index + 1 })} onClick={() => onRemove(index)}>
             {t("card.close")}
           </button>
@@ -592,6 +594,7 @@ function StationPicker({ defaultId }: { defaultId: string }) {
         type="search"
         value={text}
         autoComplete="off"
+        spellCheck={false}
         placeholder="Berlin Hauptbahnhof"
         onChange={(event) => {
           setText(event.currentTarget.value)
@@ -722,7 +725,7 @@ function PostPage({ stationId }: { stationId: string }) {
         </label>
         <label>
           {t("post.line")}
-          <input id="line" name="line" defaultValue="" maxLength={24} placeholder="ICE 100" />
+          <input id="line" name="line" defaultValue="" maxLength={24} autoComplete="off" spellCheck={false} placeholder="ICE 100" />
         </label>
         <label>
           {t("post.delay")}
@@ -730,7 +733,7 @@ function PostPage({ stationId }: { stationId: string }) {
         </label>
         <label>
           {t("post.platform")}
-          <input id="platform" name="platform" defaultValue="" maxLength={12} placeholder="12" />
+          <input id="platform" name="platform" defaultValue="" maxLength={12} autoComplete="off" spellCheck={false} placeholder="12" />
         </label>
         <label className="span-2">
           {t("post.note")}
@@ -920,7 +923,7 @@ function WalletPage() {
       <form className="name-form" onSubmit={onSubmit}>
         <label>
           {t("wallet.username")}
-          <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" />
+          <input id="display-name" name="name" defaultValue={state.name} maxLength={20} autoComplete="username" spellCheck={false} />
         </label>
         <button type="submit">{t("wallet.save")}</button>
       </form>

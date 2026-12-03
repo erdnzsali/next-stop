@@ -62,13 +62,14 @@ export function ThreadList({
   async function onReply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!openId || pending) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     const body = String(data.get("body") ?? "")
     setPending(true)
     const ok = await replyThread(openId, body)
     setPending(false)
     if (!ok) return
-    event.currentTarget.reset()
+    form.reset()
     const next = await loadThread(openId)
     if (next) setPosts(next)
   }
@@ -124,7 +125,8 @@ export function ThreadComposer({
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     setPending(true)
     const id = await openThread({
       scope,
@@ -136,7 +138,7 @@ export function ThreadComposer({
     })
     setPending(false)
     if (!id) return
-    event.currentTarget.reset()
+    form.reset()
     onPosted()
   }
 
@@ -223,12 +225,13 @@ export function ReportTalk({ reportId }: { reportId: string }) {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     setPending(true)
     const ok = await replyReport(reportId, String(data.get("body") ?? ""))
     setPending(false)
     if (!ok) return
-    event.currentTarget.reset()
+    form.reset()
     const next = await reportReplies(reportId)
     if (next) setPosts(next)
   }
@@ -313,12 +316,13 @@ export function MessagesBoard({ to }: { to: string }) {
   async function onStart(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     setPending(true)
     const id = await openDirect(to, String(data.get("body") ?? ""))
     setPending(false)
     if (!id) return
-    event.currentTarget.reset()
+    form.reset()
     await reload()
     await choose(id)
   }
@@ -326,12 +330,13 @@ export function MessagesBoard({ to }: { to: string }) {
   async function onReply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!openId || pending) return
-    const data = new FormData(event.currentTarget)
+    const form = event.currentTarget
+    const data = new FormData(form)
     setPending(true)
     const ok = await replyThread(openId, String(data.get("body") ?? ""))
     setPending(false)
     if (!ok) return
-    event.currentTarget.reset()
+    form.reset()
     const next = await loadThread(openId)
     if (next) setPosts(next)
     void reload()
